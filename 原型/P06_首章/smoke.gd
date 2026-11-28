@@ -96,12 +96,15 @@ func _press(key: String, accept_confirmation := true) -> bool:
 		failure = "Unavailable control: %s at %s keys %s" % [key, app.view.get("site"), app.command_buttons.keys()]
 		return false
 	if mouse:
-		var scroll: ScrollContainer = app._action_scroll
-		if app.actions.is_ancestor_of(button):
-			var offset := scroll.scroll_vertical
-			scroll.ensure_control_visible(button)
-			if scroll.scroll_vertical != offset:
-				await RenderingServer.frame_post_draw
+		var ancestor: Node = button.get_parent()
+		while ancestor is Control:
+			if ancestor is ScrollContainer:
+				var scroll := ancestor as ScrollContainer
+				var offset := Vector2i(scroll.scroll_horizontal, scroll.scroll_vertical)
+				scroll.ensure_control_visible(button)
+				if Vector2i(scroll.scroll_horizontal, scroll.scroll_vertical) != offset:
+					await RenderingServer.frame_post_draw
+			ancestor = ancestor.get_parent()
 		await get_tree().process_frame
 		if not is_instance_valid(button) or button != app.command_buttons.get(key) or button.disabled \
 				or not button.is_visible_in_tree():
@@ -240,7 +243,13 @@ func _click_board(anchor: Vector2) -> void:
 
 
 func _panel_has(text: String) -> bool:
-	return app.actions.get_children().any(func(control): return control is Label and text in control.text)
+	return app.actions.find_children("*", "Label", true, false).any(func(label: Label): return text in label.text)
+
+
+func _project_row_has(key: String, title: String, status := "") -> bool:
+	var row: Button = app.command_buttons.get(key)
+	return row != null and row.text == title and (status.is_empty()
+		or row.find_children("*", "Label", false, false).any(func(label: Label): return label.text == status))
 
 
 func _check_map_blockers() -> bool:
@@ -6102,7 +6111,9 @@ func _check_book_research() -> void:
 	var reward := "book choice SB-T01 SB-D03 CONFIRM"
 	if app.view.get("phase") == "TOWN":
 		if not await _press("town-skills") or not await _press("book-research") \
-				or not _panel_has("近战研习") or not _panel_has("远击研习") or not _panel_has("战地照护") \
+				or not _project_row_has("book-research-task-SB-T01", "近战研习") \
+				or not _project_row_has("book-research-task-SB-T02", "远击研习") \
+				or not _project_row_has("book-research-task-SB-T03", "战地照护") \
 				or not await _command(accept):
 			failure = "The unlocked book room omitted the research choices"
 			return
@@ -6267,7 +6278,7 @@ func _check_consumable_flow() -> void:
 			or not await _command("take CO01") or int(_pouch_row("CO01").carried) != 1:
 		failure = "Stored or reissued consumable did not move exactly one real item"
 		return
-	if not await _press("pouch-list") or not await _press("pouch-item-CO03") or not await _command("craft CO03") \
+	if not await _press("pouch-item-CO03") or not await _command("craft CO03") \
 			or not await _press("town-expedition") or not await _commands(["depart CONFIRM", "move U", "move B1"]):
 		return
 	var guard := "INIT-S01-A"
@@ -6543,8 +6554,7 @@ func _check_book_market() -> void:
 	side_checks["market_buy"] = {"book": id, "cost": price, "buyer": buyer, "day": day}
 	if early:
 		return
-	if app.command_buttons.has("book target " + id) or not await _press("bookstore-list") \
-			or not await _press("bookstore-stage-B") or not await _press("bookstore-book-SB-D02") \
+	if app.command_buttons.has("book target " + id) or not await _press("bookstore-stage-B") or not await _press("bookstore-book-SB-D02") \
 			or not await _command("book target SB-D02") or app.view.book_market.target.id != "SB-D02":
 		failure = "The late market failed to apply an eligible ordinary target"
 		return
@@ -6636,7 +6646,8 @@ func _check_skill_book_flow() -> void:
 	var day: int = app.view.day
 	var copper: int = app.view.town_roster.copper
 	if not app.view.hunt.reported or not await _press("town-skills") \
-			or not _panel_has("振奋战吼 ×1") or not _panel_has("守誓回斩 ×1") \
+			or not _project_row_has("library-book-" + basic, "振奋战吼", "库存 1 本") \
+			or not _project_row_has("library-book-" + boss, "守誓回斩", "库存 1 本") \
 			or not await _press("book-member-" + learner):
 		failure = "The delivered book inventory and compatible learner were not accessible"
 		return

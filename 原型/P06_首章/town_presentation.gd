@@ -12,6 +12,8 @@ const WARM := Color("e5c89c")
 const MUTED := Color("d3ba96")
 const BRONZE := Color("ad8e69")
 const COAL := Color("150d09cc")
+const HINT_OUTLINE := Color("140d08cc")
+const DRAWER_CONTENT_MARGIN := 13.0
 
 var world: Control
 var drawer: Control
@@ -19,6 +21,7 @@ var buttons: Dictionary = {}
 var drawer_open := false
 
 var _serif: Font
+var _sans: Font
 var _header: Control
 var _header_shade: ColorRect
 var _date: Label
@@ -59,8 +62,9 @@ var _compact_popup := false
 var _tutorial_active := false
 
 
-func compose(serif: Font) -> void:
+func compose(serif: Font, sans: Font = null) -> void:
 	_serif = serif if serif != null else get_theme_default_font()
+	_sans = sans if sans != null else get_theme_default_font()
 	mouse_filter = MOUSE_FILTER_IGNORE
 	clip_contents = true
 
@@ -104,6 +108,7 @@ func compose(serif: Font) -> void:
 	_header_rule.draw.connect(_draw_header)
 	_date = _label(_header, "", WARM)
 	_location = _label(_header, "暮汀", Color.WHITE)
+	_location.add_theme_font_override("font", _serif)
 	var ink := ShaderMaterial.new()
 	ink.shader = INK
 	ink.set_shader_parameter("ink_top", Color("f3ead8"))
@@ -308,7 +313,7 @@ func _layout_guide() -> void:
 	var guide_width := size.x - guide_left - 100.0 * _unit
 	var guide_px := _size_text(_guide, 24, 5)
 	_size_text(_speaker, 27, 4)
-	var text_height := _serif.get_multiline_string_size(_guide.text, HORIZONTAL_ALIGNMENT_LEFT,
+	var text_height := _sans.get_multiline_string_size(_guide.text, HORIZONTAL_ALIGNMENT_LEFT,
 		guide_width, guide_px, -1, TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND |
 		TextServer.BREAK_ADAPTIVE).y
 	text_height = maxf((43.0 if _large else 34.0) * _unit, text_height)
@@ -323,9 +328,9 @@ func _layout_guide() -> void:
 func _layout_drawer() -> void:
 	var ratio := Vector2(0.74, 0.76)
 	if _formation_popup:
-		ratio = Vector2(0.385, 0.80)
+		ratio = Vector2(0.455 if _large else 0.405, 0.80)
 	elif _compact_popup:
-		ratio = Vector2(0.42, 0.44)
+		ratio = Vector2(0.46, 0.50)
 	var extent := size * ratio
 	var margin := 18.0 * _unit
 	var origin := (size - extent) * 0.5
@@ -337,14 +342,15 @@ func _layout_drawer() -> void:
 	_place(_drawer_shade, _popup_rect)
 	_place(_drawer_hit, _popup_rect)
 	var side_inset := (8.0 if _formation_popup else 15.0) * _unit
-	var content_origin := origin + Vector2(side_inset, 35.0 * _unit)
-	var content_extent := extent - Vector2(2.0 * side_inset, 49.0 * _unit)
+	var content_origin := origin + Vector2(side_inset, 18.0 * _unit)
+	var content_extent := extent - Vector2(2.0 * side_inset, 32.0 * _unit)
 	_place(drawer, Rect2(content_origin, content_extent))
 	_place(_drawer_rule, Rect2(origin, extent))
-	var close_side := 36.0 * _unit
+	var tab_height := 38.0 if _large else 32.0
 	_close_popup.add_theme_font_size_override("font_size", maxi(16, roundi(29.0 * _unit)))
-	_place(_close_popup, Rect2(Vector2(_popup_rect.end.x - margin - close_side, origin.y + 3.0 * _unit),
-		Vector2.ONE * close_side))
+	var close_size := _close_popup.get_combined_minimum_size().max(Vector2.ONE * 36.0 * _unit)
+	var close_y := content_origin.y + DRAWER_CONTENT_MARGIN + (tab_height - close_size.y) * 0.5
+	_place(_close_popup, Rect2(Vector2(_popup_rect.end.x - margin - close_size.x, close_y), close_size))
 	var shadow := _style(Color.TRANSPARENT, Color.TRANSPARENT, 0)
 	shadow.set_corner_radius_all(maxi(3, roundi(7.0 * _unit)))
 	shadow.shadow_color = Color("0b0706b0")
@@ -436,22 +442,26 @@ func _draw_input_hints() -> void:
 	else:
 		var prompt := "点击高亮建筑交互"
 		var x := cursor - 18.0 * _unit - _text_width(prompt, px)
-		_hints.draw_string_outline(_serif, Vector2(x, y), prompt, HORIZONTAL_ALIGNMENT_LEFT, -1, px, 2, COAL)
-		_hints.draw_string(_serif, Vector2(x, y), prompt, HORIZONTAL_ALIGNMENT_LEFT, -1, px, MUTED)
+		_draw_hint_text(prompt, Vector2(x, y), px, MUTED)
 
 
 func _hint(key: String, label: String, right: float, baseline: float, px: int) -> float:
 	var label_x := right - _text_width(label, px)
-	_hints.draw_string_outline(_serif, Vector2(label_x, baseline), label, HORIZONTAL_ALIGNMENT_LEFT, -1, px, 2, COAL)
-	_hints.draw_string(_serif, Vector2(label_x, baseline), label, HORIZONTAL_ALIGNMENT_LEFT, -1, px, IVORY)
+	_draw_hint_text(label, Vector2(label_x, baseline), px, IVORY)
 	var key_px := maxi(9, roundi(px * 0.86))
 	var key_width := _text_width(key, key_px) + 8.0 * _unit
 	var start := label_x - key_width - 5.0 * _unit
-	var box := Rect2(start, baseline - 14.0 * _unit, key_width, 17.0 * _unit)
+	var box := Rect2(Vector2(start, baseline - 14.0 * _unit).round(),
+		Vector2(key_width, 17.0 * _unit).round())
 	_hints.draw_style_box(_style(Color("d0bda0"), Color("a88d68")), box)
-	_hints.draw_string(_serif, Vector2(start + 4.0 * _unit, baseline - 0.6 * _unit), key,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, key_px, Color("29211b"))
+	_draw_hint_text(key, Vector2(start + 4.0 * _unit, baseline - 0.6 * _unit), key_px, Color("29211b"))
 	return start
+
+
+func _draw_hint_text(value: String, point: Vector2, px: int, ink: Color) -> void:
+	var position_on_pixel := point.round()
+	_hints.draw_string_outline(_sans, position_on_pixel, value, HORIZONTAL_ALIGNMENT_LEFT, -1, px, 2, HINT_OUTLINE)
+	_hints.draw_string(_sans, position_on_pixel, value, HORIZONTAL_ALIGNMENT_LEFT, -1, px, ink)
 
 
 func _diamond(surface: Control, center: Vector2, radius: float, fill: Color, outline: Color) -> void:
@@ -479,7 +489,7 @@ func _add_action(key: String, title: String) -> void:
 func _action(title: String) -> Button:
 	var button := Button.new()
 	button.text = title
-	button.add_theme_font_override("font", _serif)
+	button.add_theme_font_override("font", _sans)
 	button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
 	button.add_theme_stylebox_override("disabled", StyleBoxEmpty.new())
 	button.add_theme_stylebox_override("hover", _style(Color("30241bcc"), Color("867157")))
@@ -499,7 +509,7 @@ func _label(parent: Control, value: String, ink: Color, wrap := false) -> Label:
 	var label := Label.new()
 	label.text = value
 	label.mouse_filter = MOUSE_FILTER_IGNORE
-	label.add_theme_font_override("font", _serif)
+	label.add_theme_font_override("font", _sans)
 	label.add_theme_color_override("font_color", ink)
 	label.add_theme_color_override("font_shadow_color", COAL)
 	label.add_theme_constant_override("shadow_offset_y", 2)
@@ -518,7 +528,7 @@ func _size_text(label: Label, normal_px: int, increase: int) -> int:
 
 
 func _text_width(value: String, px: int) -> float:
-	return _serif.get_string_size(value, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x
+	return _sans.get_string_size(value, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x
 
 
 func _wash(parent: Control, role: int) -> ColorRect:

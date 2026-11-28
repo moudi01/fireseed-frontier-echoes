@@ -187,10 +187,11 @@ var _letter_sources: Array[String] = []
 var _letter_target := ""
 var pouch_item := ""
 var pouch_targets: Array[String] = []
-var bookstore_open := false
+var town_book_mode := "library"
+var town_library_book := ""
+var town_book_task := ""
 var bookstore_stage := "B"
 var bookstore_book := ""
-var book_research_open := false
 var tactics_member_id := ""
 var _book_swap_key := ""
 var books_open := false
@@ -220,6 +221,7 @@ var focus_key := ""
 var profile_panels := false
 var panel_timings: Array[Dictionary] = []
 var _action_scroll: ScrollContainer
+var _town_tab_bar: VBoxContainer
 var _town_tab_scroll: ScrollContainer
 var _town_navigation: HBoxContainer
 var _town_buttons: Dictionary = {}
@@ -370,7 +372,12 @@ func _build_field_style() -> void:
 	theme.set_stylebox("hover", "FieldButton", _box("4a3d2d", "947b58", 2, 8))
 	theme.set_stylebox("pressed", "FieldButton", _box("544329", "c09c63", 2, 8))
 	theme.set_stylebox("disabled", "FieldButton", _box("2b251f", "413830", 2, 8))
-	theme.set_color("font_disabled_color", "FieldButton", Color("a09482"))
+	theme.set_color("font_color", "FieldButton", Color("efe3ce"))
+	for state in ["font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color"]:
+		theme.set_color(state, "FieldButton", Color("fff6e5"))
+	theme.set_color("font_disabled_color", "FieldButton", Color("9c8e7a"))
+	theme.set_color("font_outline_color", "FieldButton", Color("0b080580"))
+	theme.set_constant("outline_size", "FieldButton", 1)
 	theme.set_type_variation("FieldPrimary", "FieldButton")
 	theme.set_stylebox("normal", "FieldPrimary", _box("d8b982", "f1d499", 2, 9))
 	theme.set_stylebox("hover", "FieldPrimary", _box("eed3a1", "ffebb9", 2, 9))
@@ -382,8 +389,9 @@ func _build_field_style() -> void:
 	primary_focus.border_color = Color("72502d")
 	primary_focus.set_border_width_all(3)
 	theme.set_stylebox("focus", "FieldPrimary", primary_focus)
-	for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+	for state in ["font_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color", "font_focus_color"]:
 		theme.set_color(state, "FieldPrimary", Color("2b2118"))
+	theme.set_constant("outline_size", "FieldPrimary", 0)
 	theme.set_type_variation("FieldUnit", "FieldButton")
 	var folio := _box("262119", "4e4132", 0, 6)
 	folio.set_border_width_all(0)
@@ -430,10 +438,12 @@ func _apply_field_style(active: bool) -> void:
 
 func _build() -> void:
 	var system_font := SystemFont.new()
-	system_font.font_names = PackedStringArray(["Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI"])
+	system_font.font_names = PackedStringArray(["Microsoft YaHei UI", "Noto Sans CJK SC", "PingFang SC"])
 	ui_font = system_font
 	var title_font := SystemFont.new()
-	title_font.font_names = PackedStringArray(["KaiTi", "SimSun", "Noto Serif CJK SC"])
+	title_font.font_names = PackedStringArray(["Noto Serif CJK SC", "Source Han Serif SC", "SimSun", "KaiTi"])
+	title_font.hinting = TextServer.HINTING_LIGHT
+	title_font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
 	_field_title_font = title_font
 	theme = Theme.new()
 	theme.default_font = ui_font
@@ -564,12 +574,20 @@ func _build() -> void:
 	var side_stack := VBoxContainer.new()
 	side_stack.add_theme_constant_override("separation", 10)
 	_side_panel.add_child(side_stack)
+	_town_tab_bar = VBoxContainer.new()
+	_town_tab_bar.add_theme_constant_override("separation", 0)
+	side_stack.add_child(_town_tab_bar)
+	var tab_margin := MarginContainer.new()
+	tab_margin.add_theme_constant_override("margin_right", 44)
+	_town_tab_bar.add_child(tab_margin)
 	_town_tab_scroll = ScrollContainer.new()
 	_town_tab_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_town_tab_scroll.follow_focus = true
-	side_stack.add_child(_town_tab_scroll)
+	tab_margin.add_child(_town_tab_scroll)
+	_town_rule(_town_tab_bar, Color("8a735740"))
 	_town_navigation = HBoxContainer.new()
-	_town_navigation.add_theme_constant_override("separation", 5)
+	_town_navigation.alignment = BoxContainer.ALIGNMENT_CENTER
+	_town_navigation.add_theme_constant_override("separation", 10)
 	_town_navigation.size_flags_horizontal = SIZE_EXPAND_FILL
 	_town_tab_scroll.add_child(_town_navigation)
 	_build_town_tabs()
@@ -596,9 +614,11 @@ func _build() -> void:
 	side_stack.add_child(_town_departure)
 	var pages := VBoxContainer.new()
 	pages.size_flags_horizontal = SIZE_EXPAND_FILL
+	pages.size_flags_vertical = SIZE_EXPAND_FILL
 	_action_scroll.add_child(pages)
 	pages.minimum_size_changed.connect(_refresh_action_scroll_bounds)
 	_general_actions = VBoxContainer.new()
+	_general_actions.size_flags_vertical = SIZE_EXPAND_FILL
 	_combat_actions = VBoxContainer.new()
 	_confirmation_actions = VBoxContainer.new()
 	for page in [_general_actions, _combat_actions, _confirmation_actions]:
@@ -672,6 +692,8 @@ func _label(parent: Control, text: String, color: Color, pixels: int) -> Label:
 	label.text = text
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	label.add_theme_color_override("font_color", color)
+	if _town_full_bleed and pixels >= 24:
+		label.add_theme_font_override("font", _field_title_font)
 	if pixels in PANEL_LARGE_TEXT and (_confirmation_actions != null and parent == _confirmation_actions
 			or _general_actions != null and (parent == _general_actions or _general_actions.is_ancestor_of(parent))):
 		label.theme_type_variation = "PanelText%d" % pixels
@@ -721,7 +743,7 @@ func _input_action(text: String, command: String, args: Array, consequence := ""
 			focus_key = "cancel"
 			_render()
 		, allowed and not client.busy and not client.blocked, parent)
-	if parent != null:
+	if parent is HBoxContainer or parent is GridContainer or parent == _town_departure:
 		control.autowrap_mode = TextServer.AUTOWRAP_OFF
 	return control
 
@@ -1068,7 +1090,7 @@ func _notice(message: String, command := "", args: Array = []) -> void:
 		notice.text = "购买的技能书已入库。"
 	elif command == "book" and args.size() == 2 and args[0] == "target":
 		notice.text = "已清除技能书定向。" if args[1] == "clear" else "技能书定向已保存，将在出发时锁定。"
-		focus_key = "bookstore" if bookstore_book.is_empty() else "bookstore-list"
+		focus_key = "bookstore" if bookstore_book.is_empty() else "bookstore-book-" + bookstore_book
 	elif command == "book" and args.size() == 3 and args[0] == "task":
 		notice.text = "研习委托已接取。"
 		focus_key = "book-research"
@@ -1422,7 +1444,7 @@ func _render() -> void:
 		actions = _general_actions
 		command_buttons = _general_buttons
 		_clear_actions(actions, command_buttons)
-	_town_tab_scroll.hide()
+	_hide_town_tabs()
 	for section in [_town_prep_header, _town_departure]:
 		section.hide()
 		_clear_panel_children(section)
@@ -1721,9 +1743,7 @@ func _activate_town_shortcut(key: String) -> void:
 			if not complete and not _town_tutorial_ready():
 				_focus_town_action("tutorial recommend CONFIRM")
 		"store":
-			var can_expedition: bool = not view.get("ordinary_routes", []).is_empty() \
-				or view.get("chapter", {}).get("archived", false)
-			_town_tab("expedition" if can_expedition else "supplies")
+			_town_tab("expedition" if _town_has_expeditions() else "supplies")
 		"departure-gate":
 			var route := "expedition" if complete else "roster"
 			_town_tab(route)
@@ -1861,9 +1881,9 @@ func _mount_town(active: bool) -> void:
 			_town_ui = TownPresentation.new()
 			add_child(_town_ui)
 			_town_ui.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-			_town_ui.compose(_field_title_font)
+			_town_ui.compose(_field_title_font, ui_font)
 			_town_ui.action_requested.connect(_town_hud_action)
-			_town_panel_style = _box("00000000", "00000000", 0, 13)
+			_town_panel_style = _box("00000000", "00000000", 0, TownPresentation.DRAWER_CONTENT_MARGIN)
 			_town_spotlight = TownSpotlight.new()
 			add_child(_town_spotlight)
 			_town_spotlight.compose(_field_title_font)
@@ -1913,7 +1933,8 @@ func _present_town(guided: bool) -> void:
 		"store": guide = "这一趟要带一份补给。先到远征补给处备好再走。"
 		"departure-gate": guide = "人和补给都齐了。从北门出发，去灰栎边道。"
 	var available: bool = not settings_open and not client.busy
-	var compact_popup: bool = not confirmation.is_empty() or not view.get("commissioned", false) or town_tab == "commission"
+	var compact_popup: bool = not confirmation.is_empty() or not view.get("commissioned", false) \
+		or town_tab == "commission" or (town_tab == "supplies" and not _town_has_expeditions())
 	var formation := not compact_popup and town_tab == "roster" and not _last_trip_open
 	_town_ui.set_popup_mode(formation, compact_popup)
 	_town_ui.set_tutorial_active(guided)
@@ -2187,13 +2208,14 @@ func _build_town_tabs() -> void:
 		var style := _box("00000000", "00000000", 0, 3)
 		style.set_border_width_all(0)
 		if state in ["focus", "disabled", "pressed"]:
-			style.set_border_width(SIDE_BOTTOM, 1)
-			style.border_color = Color("e6a579") if state == "focus" else Color("ba523e")
+			style.set_border_width(SIDE_BOTTOM, 2)
+			style.border_color = Color("e6a579") if state == "focus" else Color("c8563f")
 		theme.set_stylebox(state, "TownTab", style)
-	theme.set_font("font", "TownTab", _field_title_font)
-	theme.set_color("font_color", "TownTab", Color("e6ddd0"))
+	theme.set_font("font", "TownTab", ui_font)
+	theme.set_color("font_color", "TownTab", Color("b8a48a"))
 	theme.set_color("font_hover_color", "TownTab", Color("fff7e6"))
-	theme.set_color("font_disabled_color", "TownTab", Color("f0c899"))
+	for state in ["font_disabled_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
+		theme.set_color(state, "TownTab", Color("f5e6cc"))
 	theme.set_type_variation("TownTabScroll", "HScrollBar")
 	var track := _box("00000000", "00000000", 0, 0)
 	track.set_content_margin(SIDE_TOP, 2.0)
@@ -2221,22 +2243,28 @@ func _build_town_tabs() -> void:
 		entry.theme_type_variation = &"TownTab"
 		entry.autowrap_mode = TextServer.AUTOWRAP_OFF
 		entry.alignment = HORIZONTAL_ALIGNMENT_CENTER
-		entry.size_flags_horizontal = SIZE_EXPAND_FILL
+		entry.size_flags_horizontal = SIZE_FILL
 		entry.tooltip_text = tabs[tab][1]
 		_town_navigation.add_child(entry)
 		_town_buttons[tab] = entry
+	_hide_town_tabs()
+
+
+func _hide_town_tabs() -> void:
 	_town_tab_scroll.hide()
+	_town_tab_bar.hide()
 
 
 func _show_town_tabs(available: Dictionary) -> void:
+	_town_tab_bar.show()
 	_town_tab_scroll.show()
 	for tab: String in _town_buttons:
 		var entry: Button = _town_buttons[tab]
 		entry.visible = available[tab]
 		if entry.visible:
 			entry.disabled = tab == town_tab
-			entry.add_theme_font_size_override("font_size", 20 if settings["大字"] else 15)
-			entry.custom_minimum_size.y = 35.0 if settings["大字"] else 28.0
+			entry.add_theme_font_size_override("font_size", 21 if settings["大字"] else 17)
+			entry.custom_minimum_size = Vector2(104, 38) if settings["大字"] else Vector2(88, 32)
 			command_buttons["town-" + tab] = entry
 			if entry.disabled:
 				_town_tab_scroll.ensure_control_visible.call_deferred(entry)
@@ -2245,7 +2273,7 @@ func _show_town_tabs(available: Dictionary) -> void:
 func _build_town_preparation_styles() -> void:
 	for type: String in ["TownQuick", "TownPill", "TownPosition", "TownDepart"]:
 		theme.set_type_variation(type, "Button")
-		theme.set_font("font", type, _field_title_font)
+		theme.set_font("font", type, ui_font)
 		theme.set_color("font_color", type, Color("e6ddd0"))
 		theme.set_color("font_hover_color", type, Color("fff7e6"))
 		theme.set_color("font_pressed_color", type, Color("fff7e6"))
@@ -2257,12 +2285,18 @@ func _build_town_preparation_styles() -> void:
 			var edge: String = {"normal": "806c514d", "hover": "a18461a0", "pressed": "ae845f", "focus": "d1a763",
 				"disabled": "7664482e"}[state]
 			theme.set_stylebox(state, type, _box(fill, edge, radius, 4))
+		theme.set_stylebox("hover_pressed", type, theme.get_stylebox("pressed", type))
+		theme.set_color("font_hover_pressed_color", type, Color("fff7e6"))
+		theme.set_color("font_focus_color", type, Color("fff7e6"))
 	theme.set_color("font_color", "TownPosition", Color("cab491"))
-	for state: String in ["normal", "hover", "pressed"]:
+	for state in ["font_focus_color", "font_hover_pressed_color"]:
+		theme.set_color(state, "TownDepart", Color("1d1916"))
+	for state: String in ["normal", "hover", "pressed", "hover_pressed"]:
 		var palette: Array = {
 			"normal": ["ead7b5", "d7b98c"],
 			"hover": ["f5e5c9", "e7c999"],
 			"pressed": ["d7b888", "cdaa77"],
+			"hover_pressed": ["d7b888", "cdaa77"],
 		}[state]
 		var ink := Gradient.new()
 		ink.colors = PackedColorArray([Color(palette[0]), Color(palette[1])])
@@ -2277,7 +2311,7 @@ func _build_town_preparation_styles() -> void:
 		theme.set_stylebox(state, "TownDepart", style)
 		theme.set_color("font_" + ("color" if state == "normal" else state + "_color"), "TownDepart", Color("1d1916"))
 	theme.set_type_variation("TownProject", "Button")
-	theme.set_font("font", "TownProject", _field_title_font)
+	theme.set_font("font", "TownProject", ui_font)
 	for state: String in ["normal", "hover", "pressed", "hover_pressed", "focus"]:
 		var active := state in ["pressed", "hover_pressed"]
 		var item := _box("e1c8a0" if active else ("7e5d3835" if state == "hover" else "00000000"),
@@ -2302,14 +2336,13 @@ func _style_town_action(control: Button, type: String, pixels: int, height: floa
 	control.autowrap_mode = TextServer.AUTOWRAP_OFF
 
 
+func _town_has_expeditions() -> bool:
+	return not view.get("ordinary_routes", []).is_empty() or view.get("chapter", {}).get("archived", false)
+
+
 func _town_actions() -> void:
 	if not view.get("commissioned", false):
-		_label(actions, "暮汀委任", GOLD, 24)
-		if _asked_about_old_company:
-			_label(actions, "沈砚　旧队档案缺了几页。等你把灰栎边道的调查带回来，我请许苇把余下的旧日志给你看。", MUTED, 16)
-		_label(actions, "沈砚　城墙可以晚修一截，回来的路不能再少一条。\n秦姨　报名的人有名字，回来的时候照着名字点。", INK, 16)
-		_input_action(ChapterCopy.text("UI.S02.BTN.ACCEPT_COMMISSION"), "quest", ["commission", "CONFIRM"],
-			"接受灰栎边道侦路委任\n" + ChapterCopy.text("UI.S02.TIP.ACCEPT_COMMISSION"))
+		_town_commission_card(false)
 		return
 	var recall: Dictionary = view.get("town_memory", {})
 	if not recall.is_empty():
@@ -2322,7 +2355,7 @@ func _town_actions() -> void:
 		_chapter_actions()
 		return
 	var complete: bool = view.get("complete", false)
-	var can_expedition: bool = not view.get("ordinary_routes", []).is_empty() or view.get("chapter", {}).get("archived", false)
+	var can_expedition := _town_has_expeditions()
 	var has_records: bool = not view.get("rescue", {}).is_empty()
 	var has_books: bool = not view.get("skill_books", {}).is_empty() or not view.get("book_market", {}).get("offers", {}).is_empty()
 	var research: Dictionary = view.get("research", {})
@@ -2330,23 +2363,15 @@ func _town_actions() -> void:
 	var logistics: Dictionary = view.get("town_services", {})
 	if not complete and town_tab == "chapter":
 		town_tab = "roster"
+	if town_tab == "commission":
+		_town_commission_card(true)
+		return
 	_show_town_tabs({"chapter": complete, "roster": true, "skills": has_books,
 		"expedition": can_expedition, "supplies": not can_expedition, "construction": true, "items": true,
 		"research": not research.is_empty(), "finale": not finale.is_empty(),
 		"logistics": not logistics.is_empty(), "rescue": has_records})
-	if town_tab == "commission":
-		_label(actions, "暮汀委任", GOLD, 24)
-		_label(actions, "灰栎边道侦路委任已登记。", INK, 17)
-		var receipt: Dictionary = view.get("commission_receipt", {})
-		if not receipt.is_empty():
-			_label(actions, _commission_grant_text(receipt), MUTED, 16)
-		_button("前往队伍整备", "commission-muster", _town_tab.bind("roster"))
-		return
 	if town_tab == "supplies" and not can_expedition:
-		_label(actions, "远征补给", GOLD, 24)
-		_label(actions, "仓库补给 %d · 铜币 %d" % [int(view.supply), int(view.resources.copper)], INK, 17)
-		_label(actions, "首趟侦路需要 1 份补给，出发时从仓库扣除。", MUTED, 16)
-		_buy_supply()
+		_town_supply_card()
 		return
 	if town_tab == "rescue" and has_records:
 		_rescue_office()
@@ -2432,6 +2457,80 @@ func _town_actions() -> void:
 
 func _uses_compact_town_roster() -> bool:
 	return _town_full_bleed and town_tab == "roster" and not _last_trip_open and not view.get("complete", false)
+
+
+func _town_card_title(text: String) -> void:
+	var title := _label(actions, text, GOLD, 28 if settings["大字"] else 24)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_town_rule(actions)
+
+
+func _town_card_action(control: Button) -> void:
+	_town_departure.show()
+	_style_town_action(control, "TownDepart", 17, 40.0)
+	control.custom_minimum_size.x = 240
+	control.size_flags_horizontal = SIZE_SHRINK_CENTER
+
+
+func _town_card_body() -> VBoxContainer:
+	var body := VBoxContainer.new()
+	body.alignment = BoxContainer.ALIGNMENT_CENTER
+	body.add_theme_constant_override("separation", 12)
+	body.size_flags_vertical = SIZE_EXPAND_FILL
+	actions.add_child(body)
+	return body
+
+
+func _commission_line(parent: VBoxContainer, speaker: String, text: String) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	parent.add_child(row)
+	var name := _label(row, speaker, Color("dfbf8e"), 17)
+	name.autowrap_mode = TextServer.AUTOWRAP_OFF
+	name.custom_minimum_size.x = 48 if settings["大字"] else 40
+	var line := _label(row, text, INK, 17)
+	line.size_flags_horizontal = SIZE_EXPAND_FILL
+	line.add_theme_constant_override("line_spacing", 5)
+
+
+func _town_commission_card(registered: bool) -> void:
+	_hide_town_tabs()
+	_town_card_title("暮汀委任")
+	var body := _town_card_body()
+	if registered:
+		_commission_line(body, "沈砚", "灰栎边道侦路委任已登记。")
+		var receipt: Dictionary = view.get("commission_receipt", {})
+		if not receipt.is_empty():
+			_label(body, _commission_grant_text(receipt), MUTED, 16)
+		_town_card_action(_button("前往队伍整备", "commission-muster", _town_tab.bind("roster"), true, _town_departure))
+		return
+	if _asked_about_old_company:
+		_commission_line(body, "沈砚", "旧队档案缺了几页。等你把灰栎边道的调查带回来，我请许苇把余下的旧日志给你看。")
+	_commission_line(body, "沈砚", "城墙可以晚修一截，回来的路不能再少一条。")
+	_commission_line(body, "秦姨", "报名的人有名字，回来的时候照着名字点。")
+	_town_card_action(_input_action(ChapterCopy.text("UI.S02.BTN.ACCEPT_COMMISSION"), "quest", ["commission", "CONFIRM"],
+		"接受灰栎边道侦路委任\n" + ChapterCopy.text("UI.S02.TIP.ACCEPT_COMMISSION"), true, _town_departure))
+
+
+func _town_supply_card() -> void:
+	_town_card_title("远征补给")
+	var body := _town_card_body()
+	var metrics := HBoxContainer.new()
+	metrics.add_theme_constant_override("separation", 12)
+	body.add_child(metrics)
+	var amounts := {"仓库补给": int(view.get("supply", 0)), "当前铜币": int(view.get("resources", {}).get("copper", 0))}
+	for caption: String in amounts:
+		var card := PanelContainer.new()
+		card.size_flags_horizontal = SIZE_EXPAND_FILL
+		card.add_theme_stylebox_override("panel", _box("47342265", "9980646e", 3, 10))
+		metrics.add_child(card)
+		var stack := VBoxContainer.new()
+		card.add_child(stack)
+		_label(stack, caption, MUTED, 15).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_label(stack, str(amounts[caption]), GOLD, 26).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var rule := _label(body, "首趟侦路需要 1 份补给，出发时从仓库扣除。", INK, 16)
+	rule.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_town_card_action(_buy_supply(_town_departure))
 
 
 func _town_preparation_title() -> void:
@@ -2568,9 +2667,10 @@ func _town_tab(tab: String, project := "") -> void:
 	outfit_editing = false
 	pouch_item = ""
 	pouch_targets.clear()
-	bookstore_open = false
+	town_book_mode = "library"
+	town_library_book = ""
+	town_book_task = ""
 	bookstore_book = ""
-	book_research_open = false
 	_ordinary_route_profile = ""
 	town_tab = tab
 	focus_key = ""
@@ -2590,7 +2690,8 @@ func _town_tab(tab: String, project := "") -> void:
 	_action_scroll.set_deferred("scroll_vertical", 0)
 	if focus_key.is_empty():
 		for control: Control in command_buttons.values():
-			if control is Button and actions.is_ancestor_of(control) and control.visible and not control.disabled:
+			if control is Button and (actions.is_ancestor_of(control) or _town_departure.is_ancestor_of(control)) \
+					and control.visible and not control.disabled:
 				_grab_visible_focus.call_deferred(control)
 				break
 
@@ -3056,9 +3157,10 @@ func _with_expiry_warning(text: String, due: Array) -> String:
 	return text + "\n第 %d 日结算时，救援将超期\n%s" % [int(view.day) + 1, "、".join(names)]
 
 
-func _buy_supply() -> void:
+func _buy_supply(parent: Container = null) -> Button:
 	var price := int(view.preparation.supply_price)
-	_input_action("采购 1 份补给 · %d 铜" % price, "buy_supply", ["1"], "支付 %d 铜。" % price, int(view.town_roster.copper) >= price)
+	return _input_action("采购 1 份补给 · %d 铜" % price, "buy_supply", ["1"], "支付 %d 铜。" % price,
+		int(view.town_roster.copper) >= price, parent)
 
 
 func _rest_action(parent: Container = null) -> Button:
@@ -3336,27 +3438,12 @@ func _construction_status(project: Dictionary) -> String:
 	return "%d 铜 · %d 公共结晶" % [int(quote.paid.copper), int(quote.paid.crystal)] if quote.blocker.is_empty() else quote.blocker
 
 
-func _construction_actions() -> void:
-	var work: Dictionary = view.construction
+func _town_columns() -> Array[VBoxContainer]:
 	var layout := HBoxContainer.new()
-	layout.add_theme_constant_override("separation", 23)
+	layout.add_theme_constant_override("separation", 22)
+	layout.size_flags_vertical = SIZE_EXPAND_FILL
 	actions.add_child(layout)
-	var catalog := VBoxContainer.new()
-	catalog.size_flags_horizontal = SIZE_EXPAND_FILL
-	catalog.size_flags_stretch_ratio = 1.48
-	catalog.add_theme_constant_override("separation", 0)
-	layout.add_child(catalog)
-	var header := HBoxContainer.new()
-	header.add_theme_constant_override("separation", 8)
-	catalog.add_child(header)
-	var heading := _label(header, "暮汀 · 城镇施工", INK, 24)
-	heading.add_theme_font_override("font", _field_title_font)
-	heading.size_flags_horizontal = SIZE_EXPAND_FILL
-	heading.autowrap_mode = TextServer.AUTOWRAP_OFF
-	var capacity := _label(header, "施工位 %d/%d" % [int(work.occupied), int(work.workers)], GOLD, 16)
-	capacity.autowrap_mode = TextServer.AUTOWRAP_OFF
-	capacity.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_town_rule(catalog)
+	var catalog := _town_scroll_column(layout, 1.35, 8)
 	var divider := VSeparator.new()
 	var line := StyleBoxLine.new()
 	line.color = Color("a3896059")
@@ -3364,45 +3451,100 @@ func _construction_actions() -> void:
 	line.thickness = 1
 	divider.add_theme_stylebox_override("separator", line)
 	layout.add_child(divider)
-	var detail := VBoxContainer.new()
-	detail.add_theme_constant_override("separation", 12)
-	detail.size_flags_horizontal = SIZE_EXPAND_FILL
-	layout.add_child(detail)
+	return [catalog, _town_scroll_column(layout, 1.0, 12)]
+
+
+func _town_scroll_column(parent: HBoxContainer, stretch: float, spacing: int) -> VBoxContainer:
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.follow_focus = true
+	scroll.size_flags_horizontal = SIZE_EXPAND_FILL
+	scroll.size_flags_stretch_ratio = stretch
+	scroll.get_v_scroll_bar().theme_type_variation = &"FieldScroll"
+	parent.add_child(scroll)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", spacing)
+	column.size_flags_horizontal = SIZE_EXPAND_FILL
+	scroll.add_child(column)
+	return column
+
+
+func _town_column_title(parent: VBoxContainer, title: String, summary: String) -> void:
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 8)
+	parent.add_child(header)
+	var heading := _label(header, title, INK, 24)
+	heading.size_flags_horizontal = SIZE_EXPAND_FILL
+	heading.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	var status := _label(header, summary, Color("cbb89e"), 16)
+	status.autowrap_mode = TextServer.AUTOWRAP_OFF
+	status.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+
+
+func _town_project_list(parent: VBoxContainer) -> VBoxContainer:
+	var list := VBoxContainer.new()
+	list.add_theme_constant_override("separation", 0)
+	parent.add_child(list)
+	return list
+
+
+func _town_project_row(parent: VBoxContainer, title: String, status: String, key: String,
+		on_select: Callable, picked: bool) -> void:
+	var row := _button(title, key, on_select, true, parent)
+	_style_town_action(row, "TownProject", 17, 43.0)
+	row.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	row.clip_text = true
+	row.toggle_mode = true
+	row.set_pressed_no_signal(picked)
+	if picked:
+		var gem := ColorRect.new()
+		gem.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		gem.color = Color("b24533")
+		gem.rotation = PI * 0.25
+		row.add_child(gem)
+		gem.set_anchors_and_offsets_preset(PRESET_CENTER_LEFT)
+		gem.offset_left = 17
+		gem.offset_top = -6
+		gem.offset_right = 25
+		gem.offset_bottom = 2
+	var amount := _label(row, status, Color("58402a") if picked else Color("cabb9f"), 14 if not settings["大字"] else 17)
+	amount.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	amount.autowrap_mode = TextServer.AUTOWRAP_OFF
+	amount.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	amount.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	amount.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	amount.set_anchors_and_offsets_preset(PRESET_RIGHT_WIDE)
+	amount.offset_left = -127
+	amount.offset_right = -9
+	row.tooltip_text = title + (" · " + status if not status.is_empty() else "")
+
+
+func _town_pill(parent: HBoxContainer, title: String, key: String, callback: Callable, selected: bool,
+		enabled := true) -> Button:
+	var pill := _button(title, key, callback, enabled, parent)
+	_style_town_action(pill, "TownPill", 15, 33.0)
+	pill.size_flags_horizontal = SIZE_FILL
+	pill.custom_minimum_size.x = 58 if settings["大字"] else 50
+	pill.toggle_mode = true
+	pill.set_pressed_no_signal(selected)
+	return pill
+
+
+func _construction_actions() -> void:
+	var work: Dictionary = view.construction
+	var columns := _town_columns()
+	var catalog := columns[0]
+	var detail := columns[1]
+	_town_column_title(catalog, "暮汀 · 城镇施工", "施工位 %d/%d" % [int(work.occupied), int(work.workers)])
+	_town_rule(catalog)
+	var list := _town_project_list(catalog)
 	var preview: Dictionary = {}
 	for project: Dictionary in work.projects:
 		if preview.is_empty() or project.key == construction_project:
 			preview = project
 	for project: Dictionary in work.projects:
-		var picked: bool = project.key == preview.key
-		var row := _button(str(project.name), "construction-project-" + project.key,
-			_select_construction.bind(project.key), true, catalog)
-		_style_town_action(row, "TownProject", 18, 43.0)
-		row.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		row.clip_text = true
-		row.toggle_mode = true
-		row.set_pressed_no_signal(picked)
-		if picked:
-			var gem := ColorRect.new()
-			gem.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			gem.color = Color("9d422d")
-			gem.rotation = PI * 0.25
-			row.add_child(gem)
-			gem.set_anchors_and_offsets_preset(PRESET_CENTER_LEFT)
-			gem.offset_left = 17
-			gem.offset_top = -6
-			gem.offset_right = 25
-			gem.offset_bottom = 2
-		var status := _construction_status(project)
-		var amount := _label(row, status, Color("58402a") if picked else Color("cabb9f"), 14 if not settings["大字"] else 17)
-		amount.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		amount.autowrap_mode = TextServer.AUTOWRAP_OFF
-		amount.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		amount.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		amount.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		amount.set_anchors_and_offsets_preset(PRESET_RIGHT_WIDE)
-		amount.offset_left = -127
-		amount.offset_right = -9
-		row.tooltip_text = status
+		_town_project_row(list, project.name, _construction_status(project), "construction-project-" + project.key,
+			_select_construction.bind(project.key), project.key == preview.key)
 	if not preview.is_empty():
 		_construction_detail(preview, work.order_id, detail)
 	if int(work.occupied) > 0:
@@ -3498,7 +3640,10 @@ func _toggle_field_items() -> void:
 
 
 func _select_pouch_item(id: String) -> void:
-	focus_key = "pouch-item-" + pouch_item if id.is_empty() else "pouch-list"
+	if view.get("phase") == "TOWN":
+		focus_key = "pouch-item-" + id
+	else:
+		focus_key = "pouch-item-" + pouch_item if id.is_empty() else "pouch-list"
 	pouch_item = id
 	pouch_targets.clear()
 	_render()
@@ -3517,100 +3662,136 @@ func _consumables_actions(town: bool) -> void:
 	var bag: Dictionary = view.get("consumables", {})
 	var slots := int(bag.get("slots", 0))
 	var reserved := int(bag.get("reserved", 0))
+	var items: Array = bag.get("items", [])
+	if town:
+		_town_consumables(bag, slots, reserved, items)
+		return
 	_label(actions, "随身道具", GOLD, 24)
 	_label(actions, "携行占用 %d/4 · 准备占位 %d" % [slots, reserved], INK, 17)
 	if slots >= 4:
 		_label(actions, "携行袋已满。", MUTED, 16)
-	var items: Array = bag.get("items", [])
 	for item: Dictionary in items:
 		if item.id == pouch_item:
 			_button("返回道具列表", "pouch-list", _select_pouch_item.bind(""))
-			_consumable_detail(item, town, slots)
+			_consumable_detail(item, false, slots, actions)
 			return
-	if town and int(bag.get("workshop", 0)) == 0:
-		_label(actions, "一级工坊竣工后开放制作。", MUTED, 16)
 	if items.is_empty():
 		_label(actions, ChapterCopy.text("UI.S03.EMPTY.BAG_SLOT"), MUTED, 16)
 	for item: Dictionary in items:
-		var counts: PackedStringArray = []
-		if int(item.carried) > 0:
-			counts.append("携带 %d" % int(item.carried))
-		if int(item.stored) > 0:
-			counts.append("库中 %d" % int(item.stored))
-		if item.has("recipe") and counts.is_empty():
-			counts.append("工坊配方")
-		_button(item.name + " · " + " / ".join(counts), "pouch-item-" + item.id, _select_pouch_item.bind(item.id))
-	if town:
-		_material_commission_actions()
+		_button(item.name + " · " + _pouch_counts(item), "pouch-item-" + item.id, _select_pouch_item.bind(item.id))
 
 
-func _material_commission_actions() -> void:
+func _pouch_counts(item: Dictionary) -> String:
+	var counts: PackedStringArray = []
+	if int(item.carried) > 0:
+		counts.append("携带 %d" % int(item.carried))
+	if int(item.stored) > 0:
+		counts.append("库中 %d" % int(item.stored))
+	if item.has("recipe") and counts.is_empty():
+		counts.append("工坊配方")
+	return " / ".join(counts)
+
+
+func _town_consumables(bag: Dictionary, slots: int, reserved: int, items: Array) -> void:
+	var columns := _town_columns()
+	var catalog := columns[0]
+	var detail := columns[1]
+	_town_column_title(catalog, "随身道具", "携行占用 %d/4" % slots)
+	_label(catalog, "准备占位 %d%s" % [reserved, " · 携行袋已满" if slots >= 4 else ""], MUTED, 15)
+	if int(bag.get("workshop", 0)) == 0:
+		_label(catalog, "一级工坊竣工后开放制作。", MUTED, 15)
+	_town_rule(catalog)
+	var list := _town_project_list(catalog)
+	var selected: Dictionary = {}
+	for item: Dictionary in items:
+		if selected.is_empty() or item.id == pouch_item:
+			selected = item
+	if selected.is_empty():
+		_label(list, ChapterCopy.text("UI.S03.EMPTY.BAG_SLOT"), MUTED, 16)
+		_label(detail, "暂无可查看的道具。", MUTED, 16)
+	else:
+		if pouch_item != selected.id:
+			pouch_item = selected.id
+			pouch_targets.clear()
+		for item: Dictionary in items:
+			_town_project_row(list, item.name, _pouch_counts(item), "pouch-item-" + item.id,
+				_select_pouch_item.bind(item.id), item.id == selected.id)
+		_consumable_detail(selected, true, slots, detail)
+	_material_commission_actions(catalog)
+
+
+func _material_commission_actions(parent: VBoxContainer = null) -> void:
 	var goal: Dictionary = view.get("material_goal", {})
 	if goal.get("options", []).is_empty():
 		return
-	_label(actions, "材料委托", GOLD, 18)
+	if parent != null:
+		_town_rule(parent)
+	_label(actions if parent == null else parent, "材料委托", GOLD, 18)
 	for option in goal.options:
 		var amount := _service_cost(option.materials)
 		var active: bool = option.id == goal.current
 		_input_action(("已登记 · " if active else "定向 · ") + amount, "supply", ["commission", option.id],
 			"在符合条件的常规远征中锁定材料地点。\n地区 · %s\n到场领取 %s，安全归城后入库。" % [
-				"、".join(option.regions), amount], not active)
+				"、".join(option.regions), amount], not active, parent)
 	if goal.current != null:
-		_input_action("取消材料委托", "supply", ["commission", "off"])
+		_input_action("取消材料委托", "supply", ["commission", "off"], "", true, parent)
 
 
-func _consumable_detail(item: Dictionary, town: bool, slots: int) -> void:
-	_label(actions, item.name, GOLD, 19)
-	_label(actions, item.effect, INK, 16)
-	_label(actions, "携带 %d · 库中 %d" % [int(item.carried), int(item.stored)] if town else "携带 %d" % int(item.carried), MUTED, 16)
+func _consumable_detail(item: Dictionary, town: bool, slots: int, panel: VBoxContainer) -> void:
+	_label(panel, item.name, GOLD, 24 if town else 19)
+	_label(panel, item.effect, INK, 16)
+	_label(panel, "携带 %d · 库中 %d" % [int(item.carried), int(item.stored)] if town else "携带 %d" % int(item.carried), MUTED, 16)
+	if town:
+		_town_rule(panel)
 	if town and item.has("recipe"):
 		var cost := _service_cost(item.recipe.costs)
 		if not item.recipe.short.is_empty():
-			_label(actions, "仓库还缺 " + _service_cost(item.recipe.short), MUTED, 16)
+			_label(panel, "仓库还缺 " + _service_cost(item.recipe.short), ALERT, 16)
 		_input_action("制作 1 份 · " + cost, "craft", [item.id],
 			"支付 %s，制作 1 份%s并放入携行袋。\n携行占用 %d/4 → %d/4，制作不推进行动日。" % [
-				cost, item.name, slots, slots + 1], slots < 4 and item.recipe.short.is_empty())
+				cost, item.name, slots, slots + 1], slots < 4 and item.recipe.short.is_empty(), panel)
 	if town and int(item.stored) > 0:
-		_input_action("取出 1 份", "take", [item.id], "", slots < 4)
+		_input_action("取出 1 份", "take", [item.id], "", slots < 4, panel)
 	if int(item.carried) == 0:
 		return
 	if town:
-		_input_action("存入物品库 1 份", "stash", [item.id])
+		_input_action("存入物品库 1 份", "stash", [item.id], "", true, panel)
 	else:
-		_input_action("丢弃 1 份", "discard", [item.id], "丢弃 1 份%s，腾出 1 个携行格。" % item.name)
+		_input_action("丢弃 1 份", "discard", [item.id], "丢弃 1 份%s，腾出 1 个携行格。" % item.name, true, panel)
 	if not item.use_blocker.is_empty():
-		_label(actions, item.use_blocker, MUTED, 16)
+		_label(panel, item.use_blocker, MUTED, 16)
 		return
-	_use_consumable(item, slots)
+	_use_consumable(item, slots, panel)
 
 
-func _use_consumable(item: Dictionary, slots: int) -> void:
+func _use_consumable(item: Dictionary, slots: int, panel: VBoxContainer) -> void:
 	var cap := int(item.target_cap)
 	var effect: String = item.effect
 	if not item.healing:
 		effect += "\n使用后保留 1 个准备占位，至本趟结算。"
 	if cap == 0:
-		_input_action("使用 1 份", "use", [item.id], effect)
+		_input_action("使用 1 份", "use", [item.id], effect, true, panel)
 		return
-	_label(actions, "选择对象 · %d/%d" % [pouch_targets.size(), cap], MUTED, 16)
+	_label(panel, "选择对象 · %d/%d" % [pouch_targets.size(), cap], MUTED, 16)
 	var preview: PackedStringArray = []
 	for target in item.targets:
 		var selected := pouch_targets.has(target.id)
-		var detail: String = target.name
+		var description: String = target.name
 		if item.healing:
-			detail += " · 生命 %d/%d · 回复 %d" % [int(target.hp), int(target.max_hp), int(target.heals)]
+			description += " · 生命 %d/%d · 回复 %d" % [int(target.hp), int(target.max_hp), int(target.heals)]
 			if int(target.overflow) > 0:
-				detail += " · 溢出 %d" % int(target.overflow)
-		var button := _button(detail, "pouch-target-" + target.id, _toggle_pouch_target.bind(target.id), selected or pouch_targets.size() < cap)
+				description += " · 溢出 %d" % int(target.overflow)
+		var button := _button(description, "pouch-target-" + target.id, _toggle_pouch_target.bind(target.id),
+			selected or pouch_targets.size() < cap, panel)
 		button.toggle_mode = true
 		button.set_pressed_no_signal(selected)
 		if selected:
-			preview.append(detail)
+			preview.append(description)
 	var keys := ",".join(pouch_targets)
 	if item.healing:
 		effect = "携行占用 %d/4 → %d/4。" % [slots, slots - 1]
 	_input_action("使用 1 份", "use", [item.id, keys], "使用 1 份%s。\n%s\n%s" % [
-		item.name, "\n".join(preview), effect], not keys.is_empty() and keys.length() <= 256)
+		item.name, "\n".join(preview), effect], not keys.is_empty() and keys.length() <= 256, panel)
 
 
 func _service_surcharge(extra: Dictionary) -> String:
@@ -5174,110 +5355,188 @@ func _equipment_actions(member: Dictionary) -> void:
 func _skill_book_room() -> void:
 	var books: Dictionary = view.get("skill_books", {})
 	var market: Dictionary = view.get("book_market", {})
-	if bookstore_open:
-		_bookstore_actions(market)
-		return
 	var research: Array = view.get("book_research", [])
-	if book_research_open:
-		_book_research_actions(research)
-		return
-	_label(actions, "技能书", GOLD, 24)
-	if not market.get("offers", {}).is_empty():
-		_button("采购与定向", "bookstore", _toggle_bookstore)
-	if not research.is_empty():
-		var ready := research.any(func(task: Dictionary) -> bool: return task.claimable)
-		_button("研习委托 · 有奖励可领" if ready else "研习委托", "book-research", _toggle_book_research)
-	for id in books.get("stock", {}):
-		_label(actions, "%s ×%d" % [books.catalog[id].name, int(books.stock[id])], INK, 16)
-	if books.get("members", {}).is_empty():
-		_label(actions, "可由符合能力要求的佣兵或英雄学习。", MUTED, 16)
-	_book_members()
+	var has_offers: bool = not market.get("offers", {}).is_empty()
+	if town_book_mode == "market" and not has_offers or town_book_mode == "research" and research.is_empty():
+		town_book_mode = "library"
+	var columns := _town_columns()
+	var catalog := columns[0]
+	var detail := columns[1]
+	var title: String = {"library": "暮汀 · 技能书库", "market": "暮汀 · 技能书采购", "research": "暮汀 · 研习委托"}[town_book_mode]
+	var copper := int(view.get("town_roster", {}).get("copper", 0))
+	_town_column_title(catalog, title, "库存 %d 铜" % copper)
+	var segments := HBoxContainer.new()
+	segments.add_theme_constant_override("separation", 8)
+	catalog.add_child(segments)
+	_town_pill(segments, "书库", "book-library", _set_town_book_mode.bind("library", "book-library"),
+		town_book_mode == "library").tooltip_text = "返回书库"
+	_town_pill(segments, "采购", "bookstore", _set_town_book_mode.bind("market", "bookstore"),
+		town_book_mode == "market", has_offers).tooltip_text = "采购与出征定向"
+	var ready := research.any(func(task: Dictionary) -> bool: return task.claimable)
+	_town_pill(segments, "研习", "book-research", _set_town_book_mode.bind("research", "book-research"),
+		town_book_mode == "research", not research.is_empty()).tooltip_text = "有研习奖励可领取" if ready else "研习委托"
+	match town_book_mode:
+		"market": _bookstore_actions(market, copper, catalog, detail)
+		"research": _book_research_actions(research, catalog, detail)
+		_: _town_book_library(books, catalog, detail)
 
 
-func _book_research_actions(tasks: Array) -> void:
-	_label(actions, "暮汀 · 研习委托", GOLD, 24)
-	_button("返回书库", "book-research", _toggle_book_research)
-	_label(actions, "接取后开始记录合格胜利。每场最多计一次，安全归城才入账。", MUTED, 16)
-	for task in tasks:
-		_label(actions, task.name, GOLD, 18)
-		if not task.selected.is_empty():
-			_label(actions, "已领奖 · " + str(task.selected.name), INK, 16)
-			continue
-		if task.claimable:
-			_label(actions, "已达成 · 自选奖励 1 本", INK, 16)
-			for book in task.candidates:
-				_input_action("领取 · " + str(book.name), "book", ["choice", task.id, book.id, "CONFIRM"],
-					"将 1 本「%s」放入暮汀书库。每项研习可自选一次。\n%s\n%s" % [book.name, book.timing, book.summary])
-			continue
-		_label(actions, task.description, MUTED, 16)
-		if task.accepted:
-			_label(actions, "已入账 · %d/3 场" % int(task.banked), INK, 16)
-		else:
-			var rewards: Array = task.candidates.map(func(book: Dictionary): return book.name)
-			_label(actions, "达成后从%s中选 1 本。" % "、".join(rewards), MUTED, 16)
-			_input_action("接取 · " + str(task.name), "book", ["task", "accept", task.id])
-
-
-func _toggle_book_research() -> void:
-	book_research_open = not book_research_open
-	focus_key = "book-research"
+func _set_town_book_mode(mode: String, key: String) -> void:
+	town_book_mode = mode
+	focus_key = key
 	_render()
 
 
-func _bookstore_actions(market: Dictionary) -> void:
-	_label(actions, "暮汀 · 技能书采购", GOLD, 24)
-	var copper := int(view.town_roster.copper)
-	_label(actions, "库存 %d 铜" % copper, INK, 16)
-	var target: Dictionary = market.target
-	if target.is_empty():
-		_label(actions, "出征定向 · 未指定", MUTED, 16)
+func _town_book_library(library: Dictionary, catalog: VBoxContainer, detail: VBoxContainer) -> void:
+	var definitions: Dictionary = library.get("catalog", {})
+	var stock: Dictionary = library.get("stock", {})
+	var members: Dictionary = library.get("members", {})
+	var owned := stock.keys()
+	for reader: Dictionary in members.values():
+		for id: String in reader.learned:
+			if not owned.has(id):
+				owned.append(id)
+	_town_rule(catalog)
+	if not owned.is_empty():
+		if not owned.has(town_library_book):
+			town_library_book = owned[0]
+		var list := _town_project_list(catalog)
+		for id: String in owned:
+			var book: Dictionary = definitions[id]
+			var count := int(stock.get(id, 0))
+			_town_project_row(list, book.name, "库存 %d 本" % count if count > 0 else "已习得",
+				"library-book-" + id, _select_library_book.bind(id), id == town_library_book)
+		var book: Dictionary = definitions[town_library_book]
+		_label(detail, book.name, GOLD, 24)
+		_label(detail, book.timing, Color("dfbf8e"), 16)
+		_label(detail, book.summary, INK, 16)
 	else:
-		_label(actions, "出征定向 · %s · %d/2" % [target.name, int(market.progress)], MUTED, 16)
-	var book: Dictionary = market.offers.get(bookstore_book, {})
-	if book.is_empty():
-		_button("返回书库", "bookstore", _toggle_bookstore)
-		if not target.is_empty():
-			_input_action("清除定向", "book", ["target", "clear"], "清除当前目标和 %d/2 定向进度。" % int(market.progress))
-		for stage in BOOK_STAGES:
-			if market.offers.values().any(func(row: Dictionary) -> bool: return row.stage == stage):
-				_button(BOOK_STAGES[stage], "bookstore-stage-" + stage, _bookstore_filter.bind(stage), stage != bookstore_stage)
-		for row in market.offers.values():
-			if row.stage == bookstore_stage:
-				_button("%s · %d 铜" % [row.name, int(row.price)], "bookstore-book-" + row.id, _bookstore_select.bind(row.id))
+		_label(catalog, "书库暂无藏书。", MUTED, 16)
+	if members.is_empty():
+		_label(detail, "可由符合能力要求的佣兵或英雄学习。", MUTED, 16)
 		return
-	_button("返回书目", "bookstore-list", _bookstore_select.bind(""))
-	_label(actions, "「%s」 · %d 铜 · 当前库存 %d 本" % [book.name, int(book.price), int(book.stock)], GOLD, 18)
-	_label(actions, book.timing + "\n" + book.summary, MUTED, 16)
+	_town_rule(catalog)
+	_label(catalog, "研读者", GOLD, 17)
+	var readers := _town_project_list(catalog)
+	for id: String in members:
+		_town_project_row(readers, members[id].name, "", "book-member-" + id, _choose_member.bind(id), id == selected_id)
+	if members.has(selected_id):
+		_town_rule(detail)
+		_label(detail, str(members[selected_id].name) + " · 技能与书槽", GOLD, 17)
+		_skill_book_actions(selected_id, detail)
+	else:
+		_label(detail, "选择研读者查看学习条件、书槽和自动战斗设置。", MUTED, 16)
+
+
+func _select_library_book(id: String) -> void:
+	town_library_book = id
+	focus_key = "library-book-" + id
+	_render()
+
+
+func _book_research_actions(tasks: Array, catalog: VBoxContainer, detail: VBoxContainer) -> void:
+	var selected: Dictionary = {}
+	for task: Dictionary in tasks:
+		if selected.is_empty() or task.id == town_book_task:
+			selected = task
+	town_book_task = selected.id
+	_town_rule(catalog)
+	var list := _town_project_list(catalog)
+	for task: Dictionary in tasks:
+		var status := "已领奖" if not task.selected.is_empty() else ("可领奖" if task.claimable else
+			("%d/3 场" % int(task.banked) if task.accepted else "待接取"))
+		_town_project_row(list, task.name, status, "book-research-task-" + task.id,
+			_select_book_task.bind(task.id), task.id == town_book_task)
+	_label(detail, selected.name, GOLD, 24)
+	_label(detail, "接取后开始记录合格胜利。每场最多计一次，安全归城才入账。", MUTED, 16)
+	_town_rule(detail)
+	if not selected.selected.is_empty():
+		_label(detail, "已领奖 · " + str(selected.selected.name), INK, 16)
+		return
+	if selected.claimable:
+		_label(detail, "已达成 · 自选奖励 1 本", INK, 16)
+		for book in selected.candidates:
+			_input_action("领取 · " + str(book.name), "book", ["choice", selected.id, book.id, "CONFIRM"],
+				"将 1 本「%s」放入暮汀书库。每项研习可自选一次。\n%s\n%s" % [book.name, book.timing, book.summary],
+				true, detail)
+		return
+	_label(detail, selected.description, INK, 16)
+	if selected.accepted:
+		_label(detail, "已入账 · %d/3 场" % int(selected.banked), GOLD, 16)
+	else:
+		var rewards: Array = selected.candidates.map(func(book: Dictionary): return book.name)
+		_label(detail, "达成后从%s中选 1 本。" % "、".join(rewards), MUTED, 16)
+		_input_action("接取 · " + str(selected.name), "book", ["task", "accept", selected.id], "", true, detail)
+
+
+func _select_book_task(id: String) -> void:
+	town_book_task = id
+	focus_key = "book-research-task-" + id
+	_render()
+
+
+func _bookstore_actions(market: Dictionary, copper: int, catalog: VBoxContainer, detail: VBoxContainer) -> void:
+	var stages := HBoxContainer.new()
+	stages.add_theme_constant_override("separation", 8)
+	catalog.add_child(stages)
+	var offers: Array = market.offers.values()
+	var available: Array[String] = []
+	for stage: String in BOOK_STAGES:
+		if offers.any(func(book: Dictionary) -> bool: return book.stage == stage):
+			available.append(stage)
+	if not available.has(bookstore_stage):
+		bookstore_stage = available[0]
+	for stage: String in available:
+		_town_pill(stages, BOOK_STAGES[stage], "bookstore-stage-" + stage, _bookstore_filter.bind(stage),
+			stage == bookstore_stage)
+	var target: Dictionary = market.target
+	var target_text := "出征定向 · 未指定" if target.is_empty() else "出征定向 · %s · %d/2" % [target.name, int(market.progress)]
+	_label(catalog, target_text, MUTED, 15)
+	_town_rule(catalog)
+	var list := _town_project_list(catalog)
+	var filtered := offers.filter(func(book: Dictionary) -> bool: return book.stage == bookstore_stage)
+	var picked: Dictionary = market.offers.get(bookstore_book, {})
+	if picked.is_empty() or picked.stage != bookstore_stage:
+		picked = filtered[0]
+	bookstore_book = picked.id
+	for book: Dictionary in filtered:
+		_town_project_row(list, book.name, "%d 铜 · %d 本" % [int(book.price), int(book.stock)],
+			"bookstore-book-" + book.id, _bookstore_select.bind(book.id), book.id == bookstore_book)
+	_bookstore_detail(picked, market, copper, detail)
+
+
+func _bookstore_detail(book: Dictionary, market: Dictionary, copper: int, detail: VBoxContainer) -> void:
+	_label(detail, book.name, GOLD, 24)
+	_label(detail, "%d 铜 · 当前库存 %d 本" % [int(book.price), int(book.stock)], Color("dfbf8e"), 16)
+	_label(detail, book.timing + "\n" + book.summary, INK, 16).add_theme_constant_override("line_spacing", 5)
+	_town_rule(detail)
 	if book.buyers.is_empty():
-		_label(actions, "采购需要一名适配且尚未学过此书的佣兵或英雄。", MUTED, 16)
+		_label(detail, "采购需要一名适配且尚未学过此书的佣兵或英雄。", MUTED, 16)
 	elif copper < int(book.price):
-		_label(actions, "采购还差 %d 铜。" % (int(book.price) - copper), ALERT, 16)
-	for id in book.buyers:
+		_label(detail, "采购还差 %d 铜。" % (int(book.price) - copper), ALERT, 16)
+	for id: String in book.buyers:
 		var buyer: String = market.buyers[id]
 		_input_action("为%s采购 · %d 铜" % [buyer, int(book.price)], "book", ["buy", id, book.id],
-			"支付 %d 铜，将 1 本「%s」放入暮汀书库。采购后可在书库另行学习。" % [int(book.price), book.name], copper >= int(book.price))
+			"支付 %d 铜，将 1 本「%s」放入暮汀书库。采购后可在书库另行学习。" % [int(book.price), book.name],
+			copper >= int(book.price), detail)
+	var target: Dictionary = market.target
 	if book.stage != "X" and book.id != target.get("id"):
-		var detail := "将「%s」设为技能书掉落目标。出发时锁定，安全带回其他普通书可累计进度。\n到 2/2 后，下趟首次领取普通书会替换为目标书，目标书入库后清零。" % book.name
+		var description := "将「%s」设为技能书掉落目标。出发时锁定，安全带回其他普通书可累计进度。\n到 2/2 后，下趟首次领取普通书会替换为目标书，目标书入库后清零。" % book.name
 		if not target.is_empty():
-			detail += "\n更换目标会清除已有的 %d/2 进度。" % int(market.progress)
-		_input_action("设为出征定向", "book", ["target", book.id], detail)
-
-
-func _toggle_bookstore() -> void:
-	bookstore_open = not bookstore_open
-	bookstore_book = ""
-	focus_key = "bookstore"
-	_render()
+			description += "\n更换目标会清除已有的 %d/2 进度。" % int(market.progress)
+		_input_action("设为出征定向", "book", ["target", book.id], description, true, detail)
+	if not target.is_empty():
+		_input_action("清除定向", "book", ["target", "clear"], "清除当前目标和 %d/2 定向进度。" % int(market.progress), true, detail)
 
 
 func _bookstore_filter(stage: String) -> void:
 	bookstore_stage = stage
-	focus_key = "bookstore"
+	focus_key = "bookstore-stage-" + stage
 	_render()
 
 
 func _bookstore_select(id: String) -> void:
-	focus_key = "bookstore-list" if not id.is_empty() else "bookstore-book-" + bookstore_book
+	focus_key = "bookstore-book-" + id
 	bookstore_book = id
 	_render()
 
@@ -5302,10 +5561,10 @@ func _book_members() -> void:
 		var row: Dictionary = members[id]
 		_button(row.name, "book-member-" + id, _choose_member.bind(id), id != selected_id)
 		if id == selected_id:
-			_skill_book_actions(id)
+			_skill_book_actions(id, actions)
 
 
-func _skill_book_actions(id: String) -> void:
+func _skill_book_actions(id: String, panel: VBoxContainer) -> void:
 	var library: Dictionary = view.get("skill_books", {})
 	var member: Dictionary = library.get("members", {}).get(id, {})
 	if member.is_empty():
@@ -5314,7 +5573,7 @@ func _skill_book_actions(id: String) -> void:
 	var equipped: Array = member.equipped
 	for i in range(2):
 		var name: String = catalog[equipped[i]].name if i < equipped.size() else "空"
-		_label(actions, "书槽 %d · %s" % [i + 1, name], MUTED, 16)
+		_label(panel, "书槽 %d · %s" % [i + 1, name], MUTED, 16)
 	for study in member.study:
 		var book: Dictionary = catalog[study.id]
 		var label: String = "学习 · " + book.name
@@ -5322,12 +5581,12 @@ func _skill_book_actions(id: String) -> void:
 			label = book.name + " · " + study.blocked
 		_input_action(label, "book", ["learn", id, study.id],
 			"消耗 1 本「%s」供%s学习。\n%s\n%s" % [book.name, member.name, book.timing, book.summary],
-			study.blocked.is_empty())
+			study.blocked.is_empty(), panel)
 	for bid in member.learned:
 		var book: Dictionary = catalog[bid]
 		var already := equipped.has(bid)
 		if not already and equipped.size() == 2:
-			_book_swap_actions(id, book, equipped, catalog)
+			_book_swap_actions(id, book, equipped, catalog, panel)
 			continue
 		var next := equipped.duplicate()
 		if already:
@@ -5335,38 +5594,42 @@ func _skill_book_actions(id: String) -> void:
 		else:
 			next.append(bid)
 		var args := ["equip", id] + (["clear"] if next.is_empty() else next)
-		_input_action(("卸下 · " if already else "装入 · ") + book.name, "book", args, "", next.size() <= 2)
+		_input_action(("卸下 · " if already else "装入 · ") + book.name, "book", args, "", next.size() <= 2, panel)
 		command_buttons["book " + " ".join(args)].tooltip_text = "%s\n%s" % [book.timing, book.summary]
 	if not member.moves.is_empty():
 		var open := tactics_member_id == id
-		_button("收起自动战斗设置" if open else "自动战斗设置", "skill-tactics-" + id, _toggle_tactics.bind(id))
+		_button("收起自动战斗设置" if open else "自动战斗设置", "skill-tactics-" + id, _toggle_tactics.bind(id), true, panel)
 		if open:
-			_tactics_actions(id, member)
+			_tactics_actions(id, member, panel)
 
 
-func _book_swap_actions(id: String, book: Dictionary, equipped: Array, catalog: Dictionary) -> void:
+func _book_swap_actions(id: String, book: Dictionary, equipped: Array, catalog: Dictionary, panel: VBoxContainer) -> void:
 	var key := "book-swap-%s-%s" % [id, book.id]
 	if _book_swap_key != key:
 		var first_slot := "book equip %s %s %s" % [id, book.id, equipped[1]]
-		var choose := _button("换入 · " + str(book.name), key, _begin_book_swap.bind(key, first_slot))
+		var choose := _button("换入 · " + str(book.name), key, _begin_book_swap.bind(key, first_slot), true, panel)
 		choose.tooltip_text = "%s\n%s" % [book.timing, book.summary]
 		return
-	actions.add_child(HSeparator.new())
-	_label(actions, "换入 · " + str(book.name), GOLD, 18)
+	panel.add_child(HSeparator.new())
+	_label(panel, "换入 · " + str(book.name), GOLD, 18)
 	for slot in equipped.size():
 		var next := equipped.duplicate()
 		next[slot] = book.id
 		var replaced: String = equipped[slot]
 		_input_action("替换书槽 %d · %s" % [slot + 1, catalog[replaced].name], "book", ["equip", id] + next,
-			"", true, null, "book-swap-%s-%s" % [id, replaced])
-	_button("取消换入", "book-swap-cancel", _cancel_book_swap)
+			"", true, panel, "book-swap-%s-%s" % [id, replaced])
+	_button("取消换入", "book-swap-cancel", _cancel_book_swap, true, panel)
 
 
 func _begin_book_swap(key: String, first_slot: String) -> void:
 	_book_swap_key = key
 	focus_key = first_slot
 	_render()
-	_action_scroll.call_deferred("ensure_control_visible", command_buttons["book-swap-cancel"])
+	var button: Button = command_buttons.get("book-swap-cancel")
+	if button == null:
+		return
+	var scroll := button.get_parent().get_parent() as ScrollContainer
+	(scroll if scroll != null else _action_scroll).ensure_control_visible.call_deferred(button)
 
 
 func _cancel_book_swap() -> void:
@@ -5381,16 +5644,16 @@ func _toggle_tactics(id: String) -> void:
 	_render()
 
 
-func _tactics_actions(id: String, member: Dictionary) -> void:
+func _tactics_actions(id: String, member: Dictionary, panel: VBoxContainer) -> void:
 	var moves: Array = member.moves
 	var order := moves.map(func(move: Dictionary): return move.id)
 	var main_names := {"AUTO": "自动", "BASIC": "普攻距离"}
-	_label(actions, "自动施放顺序", GOLD, 17)
+	_label(panel, "自动施放顺序", GOLD, 17)
 	for i in range(moves.size()):
 		var move: Dictionary = moves[i]
 		main_names[move.id] = move.name
 		var row := HBoxContainer.new()
-		actions.add_child(row)
+		panel.add_child(row)
 		var name := _label(row, "%d  %s" % [i + 1, move.name], INK if move.enabled else MUTED, 16)
 		name.size_flags_horizontal = SIZE_EXPAND_FILL
 		var switch_to := "off" if move.enabled else "on"
@@ -5404,10 +5667,10 @@ func _tactics_actions(id: String, member: Dictionary) -> void:
 		_input_action("停用" if move.enabled else "启用", "book",
 			["auto", id, move.id, switch_to], "", true, row,
 			"book auto %s %s %s" % [id, move.id, switch_back])
-	_label(actions, "主要接敌方式 · " + str(main_names.get(member.main, "自动")), GOLD, 17)
+	_label(panel, "主要接敌方式 · " + str(main_names.get(member.main, "自动")), GOLD, 17)
 	for mode in ["AUTO", "BASIC"] + member.main_choices:
 		var next_focus := "AUTO" if mode == "BASIC" else "BASIC"
-		_input_action("接敌 · " + main_names[mode], "book", ["main", id, mode], "", member.main != mode, null,
+		_input_action("接敌 · " + main_names[mode], "book", ["main", id, mode], "", member.main != mode, panel,
 			"book main %s %s" % [id, next_focus])
 
 
@@ -5432,7 +5695,7 @@ func _member_actions(cells: Array) -> void:
 	if view.get("phase") == "EXPLORE" and view.get("skill_books", {}).get("members", {}).has(selected_id):
 		actions.add_child(HSeparator.new())
 		_label(actions, "技能与自动战斗", GOLD, 17)
-		_skill_book_actions(selected_id)
+		_skill_book_actions(selected_id, actions)
 	_equipment_actions(selected)
 	if view.get("phase") == "TOWN" and not view.get("town_roster", {}).is_empty():
 		_recovery_actions(selected)
@@ -5448,7 +5711,7 @@ func _compact_town_members(party: Array, cells: Array) -> void:
 	heading.add_theme_constant_override("separation", 8)
 	actions.add_child(heading)
 	var name_label := _label(heading, "随队名册", Color("d8cebc"), 21 if large else 16)
-	name_label.add_theme_font_override("font", _field_title_font)
+	name_label.add_theme_font_override("font", _field_title_font if large else ui_font)
 	name_label.size_flags_horizontal = SIZE_EXPAND_FILL
 	name_label.autowrap_mode = TextServer.AUTOWRAP_OFF
 	var hint := _label(heading, "拖到空格上阵或换位", Color("9b9082"), 16 if large else 12)
@@ -5464,7 +5727,7 @@ func _compact_town_members(party: Array, cells: Array) -> void:
 		var row := TownRosterRow.new()
 		_new_button(unit_name, "member-" + id, _choose_member.bind(id), true, row)
 		roster.add_child(row)
-		row.present(member, unit_name, id == selected_id, large, _field_title_font)
+		row.present(member, unit_name, id == selected_id, large, ui_font)
 		row.set_drag_forwarding(board.begin_deployment_drag.bind(id), Callable(), Callable())
 		command_buttons["member-" + id] = row
 	if not selected.is_empty():
@@ -5501,7 +5764,7 @@ func _town_selected_deployment(member: Dictionary, cells: Array) -> void:
 	var overview := HBoxContainer.new()
 	overview.add_theme_constant_override("separation", 6)
 	_town_prep_header.add_child(overview)
-	overview.add_child(TownRosterRow.selected_identity(member, _name(member), large, _field_title_font))
+	overview.add_child(TownRosterRow.selected_identity(member, _name(member), large, ui_font))
 	var position_text := "阵位 %d,%d" % [selected_cell.x, selected_cell.y] if has_slot else "选择阵位"
 	var position_button := _button("收起阵位" if deployment_cells_open else position_text, "deployment-cells",
 		_toggle_deployment_cells, true, overview)
@@ -5532,10 +5795,10 @@ func _town_selected_deployment(member: Dictionary, cells: Array) -> void:
 		_deployment_cell_grid(cells, true)
 
 
-func _town_rule(parent: Container) -> void:
+func _town_rule(parent: Container, color := Color("a389604d")) -> void:
 	var rule := HSeparator.new()
 	var line := StyleBoxLine.new()
-	line.color = Color("a389604d")
+	line.color = color
 	line.thickness = 1
 	rule.add_theme_stylebox_override("separator", line)
 	parent.add_child(rule)
