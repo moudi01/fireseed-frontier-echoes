@@ -3,7 +3,7 @@ extends Control
 const Atmosphere := preload("res://menu_atmosphere.gdshader")
 const Paper := preload("res://menu_paper.gdshader")
 const TitleInk := preload("res://menu_title_ink.gdshader")
-const BackgroundPath := "res://assets/menu/frontier_keep_mist.webp"
+const BackgroundPath := "res://assets/menu/frontier_keep_lanterns.webp"
 const Ivory := Color("e8dfce")
 const PaperText := Color("ddd2bf")
 const QuietText := Color("a59988")
@@ -36,7 +36,7 @@ func compose(serif: Font, build_id: String) -> void:
 	_serif.variation_embolden = 0.36
 
 	var background := ColorRect.new()
-	background.color = Color("161918")
+	background.color = Color("0b0b0c")
 	background.mouse_filter = MOUSE_FILTER_IGNORE
 	add_child(background)
 	background.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
