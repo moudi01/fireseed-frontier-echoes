@@ -5,7 +5,7 @@ uniform sampler2D background_texture : source_color, filter_linear, repeat_disab
 uniform vec2 viewport_size = vec2(1440.0, 900.0);
 uniform float motion_time = 0.0;
 
-const float PHOTO_ASPECT = 1672.0 / 941.0;
+const float PHOTO_ASPECT = 1671.0 / 941.0;
 const vec2 TOWER_UV = vec2(0.771, 0.208);
 const vec3 SHADE = vec3(0.0863, 0.0745, 0.0627);
 
@@ -51,7 +51,7 @@ void fragment() {
 	float valley = 1.0 - smoothstep(0.035, 0.115, abs(photo_uv.y - (0.55 + 0.16 * photo_uv.x)));
 	valley *= smoothstep(0.34, 0.47, photo_uv.x) * (1.0 - smoothstep(0.60, 0.75, photo_uv.x));
 	float gorge = smoothstep(0.54, 0.74, photo_uv.x) * smoothstep(0.66, 0.90, photo_uv.y);
-	color = mix(color, vec3(0.52, 0.59, 0.65), density * (0.088 * valley + 0.112 * gorge));
+	color = mix(color, vec3(0.39, 0.44, 0.48), density * (0.16 * valley + 0.19 * gorge));
 
 	vec2 from_lantern = (photo_uv - TOWER_UV) * vec2(PHOTO_ASPECT, 1.0);
 	float radius_squared = dot(from_lantern, from_lantern);
@@ -65,7 +65,7 @@ void fragment() {
 	vec2 near_wind = vec2(0.94, 0.34);
 	float far_snow = snow_layer(screen_position * 37.0 - far_wind * motion_time * 1.10, far_wind, vec2(0.082, 0.044), 0.915);
 	float near_snow = snow_layer(screen_position * 17.0 - near_wind * motion_time * 1.62 + vec2(9.2, 4.8), near_wind, vec2(0.105, 0.045), 0.945);
-	color = mix(color, vec3(0.74, 0.82, 0.90), 0.29 * far_snow + 0.42 * near_snow);
+	color = mix(color, vec3(0.57, 0.63, 0.69), 0.22 * far_snow + 0.29 * near_snow);
 
 	float left_shade = 0.80 * (1.0 - smoothstep(0.0, 0.45, UV.x));
 	float footer_shade = 0.46 * smoothstep(0.73, 1.0, UV.y);
