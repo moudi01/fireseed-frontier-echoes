@@ -43,18 +43,21 @@ vec3 fire_motion(vec2 pixel) {
 		vec3 source = FIRE_SOURCES[i];
 		vec2 offset = pixel - source.xy;
 		float size = source.z;
-		float light_pool = soft_ellipse(offset, size * vec2(7.0, 8.0));
-		if (light_pool <= 0.0) {
+		vec2 light_axes = size * vec2(7.0, 8.0);
+		vec2 outer = offset / (light_axes * 1.045);
+		if (dot(outer, outer) >= 1.0) {
 			continue;
 		}
 		float phase = float(i) * 1.73;
 		float flutter = sin(motion_time * 5.4 + phase);
 		float flutter_fast = sin(motion_time * 8.9 + phase * 1.9);
-		effect.z += light_pool * (0.21 * flutter + 0.075 * flutter_fast);
+		float reach = 1.0 + 0.045 * sin(motion_time * 2.25 + phase);
+		float light_pool = soft_ellipse(offset, light_axes * reach);
+		effect.z += light_pool * (0.077 * flutter + 0.022 * flutter_fast);
 		if (i > 0) {
 			// Move the painted flame tips while keeping the brazier and masonry fixed.
 			float flame = soft_ellipse(offset + vec2(0.0, size * 0.52), size * vec2(0.74, 0.92));
-			effect.xy += size * flame * vec2(0.25 * flutter_fast, 0.30 * flutter);
+			effect.xy += size * flame * vec2(0.085 * flutter_fast, 0.10 * flutter);
 		}
 	}
 	return effect;
