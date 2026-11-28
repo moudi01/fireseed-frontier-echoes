@@ -69,6 +69,7 @@ var _confirmation_popup := false
 var _has_unread_journal := false
 var _has_evidence_task := false
 var _tutorial_active := false
+var _event_active := false
 
 
 func compose(serif: Font, sans: Font = null) -> void:
@@ -247,7 +248,7 @@ func set_tutorial_active(active: bool) -> void:
 	_tutorial_active = active
 	if _hints == null:
 		return
-	_hints.visible = not active
+	_hints.visible = not active and not _event_active
 	_refresh_guide()
 	_refresh_actions()
 
@@ -277,7 +278,20 @@ func set_drawer(open: bool, immediate := false) -> void:
 	_drawer_tween.tween_method(_apply_drawer, _drawer_amount, target, duration).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
 
+func set_event_active(active: bool) -> void:
+	if _event_active == active:
+		return
+	_event_active = active
+	_header.visible = not active
+	_hints.visible = not active and not _tutorial_active
+	_set_drawer_input(drawer_open)
+	_refresh_guide()
+	_refresh_actions()
+	_apply_drawer(_drawer_amount)
+
+
 func set_narrative_visible(show_content: bool) -> void:
+	show_content = show_content and not _event_active
 	if narrative_slot.visible != show_content:
 		narrative_slot.visible = show_content
 		_refresh_guide(show_content)
@@ -287,21 +301,24 @@ func set_narrative_visible(show_content: bool) -> void:
 
 
 func reset() -> void:
+	set_event_active(false)
 	set_narrative_visible(false)
 	_guide_text = ""
 	set_drawer(false, true)
 
 
 func _set_drawer_input(active: bool) -> void:
+	active = active and not _event_active
 	_drawer_hit.mouse_filter = MOUSE_FILTER_STOP if active else MOUSE_FILTER_IGNORE
 	drawer.mouse_filter = MOUSE_FILTER_STOP if active else MOUSE_FILTER_IGNORE
 	drawer.mouse_behavior_recursive = MOUSE_BEHAVIOR_INHERITED if active else MOUSE_BEHAVIOR_DISABLED
 	drawer.focus_behavior_recursive = FOCUS_BEHAVIOR_INHERITED if active else FOCUS_BEHAVIOR_DISABLED
-	world.focus_behavior_recursive = FOCUS_BEHAVIOR_DISABLED if active else FOCUS_BEHAVIOR_INHERITED
+	world.focus_behavior_recursive = FOCUS_BEHAVIOR_DISABLED if active or _event_active else FOCUS_BEHAVIOR_INHERITED
+	world.mouse_behavior_recursive = MOUSE_BEHAVIOR_DISABLED if _event_active else MOUSE_BEHAVIOR_INHERITED
 
 
 func _refresh_actions() -> void:
-	var menu_available := _input_available and not _tutorial_active
+	var menu_available := _input_available and not _tutorial_active and not _event_active
 	for key: String in ["opening-replay", "journal", "settings", "return-menu"]:
 		var button: Button = buttons[key]
 		button.visible = _input_available
@@ -326,15 +343,19 @@ func _apply_drawer(amount: float) -> void:
 	var drawer_visible := drawer_open or amount > 0.0
 	_drawer_layer.visible = drawer_visible
 	drawer.visible = drawer_visible
-	_blur_layer.visible = amount > 0.0 and not _formation_popup
-	_blur_material.set_shader_parameter("strength", 0.34 * amount)
-	_blur_material.set_shader_parameter("blur_radius", 6.0 * amount)
+	var blur := amount if not _formation_popup else 0.0
+	if _event_active:
+		blur = maxf(0.72, blur)
+	_blur_layer.visible = blur > 0.0
+	_blur_material.set_shader_parameter("strength", 0.34 * blur)
+	_blur_material.set_shader_parameter("blur_radius", 6.0 * blur)
 	_formation_shade.visible = amount > 0.0 and _formation_popup
 	_formation_shade.color.a = 0.17 * amount
 
 
 func _refresh_guide(immediate := false) -> void:
-	var desired := not drawer_open and not _tutorial_active and not narrative_slot.visible and not _guide_text.is_empty()
+	var desired := not drawer_open and not _tutorial_active and not _event_active \
+		and not narrative_slot.visible and not _guide_text.is_empty()
 	if desired == _guide_visible and not immediate:
 		return
 	_guide_visible = desired

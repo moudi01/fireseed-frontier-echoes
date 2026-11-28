@@ -87,6 +87,10 @@ func _wait_ready() -> bool:
 	return true
 
 
+func _action_controls() -> Dictionary:
+	return app._town_event.buttons if app._town_event_active() else app.command_buttons
+
+
 func _press(key: String, accept_confirmation := true) -> bool:
 	if not failure.is_empty():
 		return false
@@ -101,7 +105,7 @@ func _press(key: String, accept_confirmation := true) -> bool:
 		if sections.has(parts[0]) and app.command_buttons.has(sections[parts[0]]):
 			if not await _press(sections[parts[0]]):
 				return false
-	var button: Variant = app.command_buttons.get(key)
+	var button: Variant = _action_controls().get(key)
 	if not button is Button or button.disabled:
 		failure = "Unavailable control: %s at %s keys %s" % [key, app.view.get("site"), app.command_buttons.keys()]
 		return false
@@ -116,7 +120,7 @@ func _press(key: String, accept_confirmation := true) -> bool:
 					await RenderingServer.frame_post_draw
 			ancestor = ancestor.get_parent()
 		await get_tree().process_frame
-		if not is_instance_valid(button) or button != app.command_buttons.get(key) or button.disabled \
+		if not is_instance_valid(button) or button != _action_controls().get(key) or button.disabled \
 				or not button.is_visible_in_tree():
 			failure = "Control changed before mouse input: " + key
 			return false
@@ -135,7 +139,7 @@ func _press(key: String, accept_confirmation := true) -> bool:
 		_mouse(point, true)
 		_mouse(point, false)
 	else:
-		for i in range(app.command_buttons.size() + 2):
+		for i in range(_action_controls().size() + 2):
 			if app.get_viewport().gui_get_focus_owner() == button:
 				break
 			_key(KEY_TAB, true)
@@ -226,6 +230,9 @@ func _command(key: String, route_point := Vector2.INF) -> bool:
 			side_checks.chart_clicks.append(key.get_slice(" ", 3))
 		else:
 			map_steps.append(site)
+	elif key.begins_with("quest MG0") and key.get_slice(" ", 2) in ["record", "witness", "collect"]:
+		if not await _advance_evidence_quest(key):
+			return false
 	elif not await _press(key):
 		return false
 	var frame: Dictionary = app.client.frame
@@ -242,6 +249,47 @@ func _command(key: String, route_point := Vector2.INF) -> bool:
 			failure = "Landmark was outside the 3D camera: " + site
 			return false
 	return not return_to_roster or await _press("town-recruit-back")
+
+
+func _open_evidence_dialogue(quest_id: String) -> bool:
+	return await _press("town-event-" + quest_id)
+
+
+func _reach_evidence_choices(quest_id: String) -> bool:
+	if not await _open_evidence_dialogue(quest_id):
+		return false
+	var scene = app._town_event
+	while not scene._at_choices():
+		if not await _press("next"):
+			return false
+	if not app.confirmation.is_empty() or app._town_drawer_open or app._town_ui.narrative_slot.visible:
+		failure = "Town evidence choices did not own the screen"
+		return false
+	return true
+
+
+func _wait_evidence_close() -> bool:
+	var deadline := Time.get_ticks_msec() + 2000
+	while app._town_event_active() and Time.get_ticks_msec() < deadline:
+		await get_tree().process_frame
+	if app._town_event_active() or not app._town_drawer_open or app._town_ui.narrative_slot.visible:
+		failure = "Evidence dialogue did not return cleanly to the task card"
+		return false
+	return true
+
+
+func _advance_evidence_quest(key: String) -> bool:
+	if not await _reach_evidence_choices(key.get_slice(" ", 1)) or not await _press("choice-" + key):
+		return false
+	if key.get_slice(" ", 2) == "collect":
+		var scene = app._town_event
+		if not app._town_event_active() or scene._scene.choices.size() != 0 or scene._scene.lines.size() < 2:
+			failure = "Successful collection did not present its handoff"
+			return false
+		while not scene._closing and app._town_event_active():
+			if not await _press("next"):
+				return false
+	return await _wait_evidence_close()
 
 
 func _route_anchor(site: String) -> Vector2:
@@ -617,14 +665,15 @@ func _chapter_flow(collect_whistle := true) -> void:
 
 func _check_first_chapter_copy() -> bool:
 	var tips := {
-		"record": "先查阅铜哨寄存登记",
-		"witness": "寄存登记已查阅",
-		"collect": "证词已核实",
-		"done": "裂口铜哨已持有",
+		"record": "查看登记，核对原物",
+		"witness": "前往证人处核实证词",
+		"collect": "已核实证词",
+		"done": "修缮取回 · 支付",
 	}
 	var stage: String = app.view.whistle.stage
 	await get_tree().process_frame
-	if not tips.has(stage) or not _panel_has(tips[stage]):
+	var expected: String = tips.get(stage, "") if app.town_tab == "tasks" else "先查阅铜哨寄存登记"
+	if expected.is_empty() or not _panel_has(expected):
 		failure = "The archived whistle hint did not match the committed step: " + stage
 		return false
 	var checked: Array = side_checks.get("chapter_copy_whistle_stages", [])
@@ -830,35 +879,50 @@ func _check_early_whistle(reopening: bool) -> void:
 		var balance: int = app.view.town_roster.copper
 		if not await _commands(["quest MG01 record", "quest MG01 witness"]):
 			return
-		if not _panel_has(app.view.whistle.record) or not _panel_has(app.view.whistle.witness) \
-				or app._subtitle_row.get_parent() != app._town_ui.narrative_slot or not app._town_ui.narrative_slot.visible \
-				or "阿铎" in app._receipt_text.text:
-			failure = "The panel did not display the recorded registration and testimony"
+		if not _panel_has("✓ 秦姨证词") or not _panel_has("○ 修缮取回") or app._town_ui.narrative_slot.visible:
+			failure = "The task card did not reflect progress, or repeated a dialogue receipt"
 			return
 		var collect := "quest MG01 collect CONFIRM"
-		if not await _press(collect, false) or not _panel_has("%d 铜" % int(app.view.whistle.price)):
-			failure = "The collection confirmation did not show the actual copper charge"
+		if not await _reach_evidence_choices("MG01"):
 			return
-		await _capture("whistle-confirmation")
-		if not await _press("cancel") or int(app.client.frame.state_version) != before + 2 \
-				or int(app.view.town_roster.copper) != balance:
-			failure = "Cancel charged copper or wrote a collection receipt"
+		var choice: Button = _action_controls().get("choice-" + collect)
+		if choice == null or not ("%d 铜" % int(app.view.whistle.price)) in choice.text:
+			failure = "The collection choice did not show the actual copper charge"
+			return
+		await _capture("whistle-choice")
+		if not await _press("choice-close") or not await _wait_evidence_close() \
+				or int(app.client.frame.state_version) != before + 2 or int(app.view.town_roster.copper) != balance:
+			failure = "Declining charged copper or wrote a collection receipt"
 			return
 		if not await _command(collect):
 			return
 		if int(app.view.town_roster.copper) != balance - int(app.view.whistle.price):
 			failure = "The early collection did not charge the frozen price once"
 			return
-	if not _panel_has("持哨人从前常吹集合哨") or "阿铎" in app.view.whistle.witness \
-			or _panel_has("阿铎") or "阿铎" in app.notice.text:
+	if "阿铎" in app.view.whistle.witness or _panel_has("阿铎") or "阿铎" in app.notice.text:
 		failure = "The optional early whistle revealed its owner before the archive"
 		return
-	if app.view.whistle.stage != "done" or not _panel_has("裂口铜哨已入任务物品") \
-			or app.command_buttons.has("quest MG01 collect CONFIRM") or not app.view.hunt.is_empty() \
+	if app.view.whistle.stage != "done" or not _panel_has("修缮取回 · 支付") \
+			or _panel_has("当前无其他进行中的支线委托") or not app.view.hunt.is_empty() \
 			or app.command_buttons.has("challenge MG01") or app._town_tab_scroll.visible:
 		failure = "The completed whistle did not persist, or it unlocked the hunt before the archive"
 		return
 	await _capture("whistle-on-record")
+	var replay_version: int = app.client.frame.state_version
+	if not await _open_evidence_dialogue("MG01"):
+		return
+	var lines: Array = app._town_event._scene.lines
+	if lines.size() < 9 or lines.any(func(line: Dictionary) -> bool: return "阿铎" in line.text) \
+			or lines.all(func(line: Dictionary) -> bool: return not "持哨人" in line.text) \
+			or not app._town_event._scene.choices.is_empty():
+		failure = "Early replay omitted stages, exposed the owner or allowed a second payment"
+		return
+	while app._town_event_active() and not app._town_event._closing:
+		if not await _press("next"):
+			return
+	if not await _wait_evidence_close() or int(app.client.frame.state_version) != replay_version:
+		failure = "Replay changed the save"
+		return
 	if not await _return_from_tasks("roster"):
 		return
 	if app._town_ui._has_evidence_task or not app.command_buttons.has("tutorial start") \
@@ -1581,9 +1645,14 @@ func _play_hunt_route(route_name: String, general_id: String) -> Array[String]:
 		if not await _command(key):
 			return []
 		if key == "quest MG02 witness" and int(app.view.scarf.short) > 0:
-			var collect: Button = app.command_buttons.get("quest MG02 collect CONFIRM")
-			if collect == null or not collect.disabled or not app.command_buttons.has("scarf-materials"):
-				failure = "The scarf offered an unfunded collection or hid the material commission"
+			if not app.command_buttons.has("scarf-materials") or not await _reach_evidence_choices("MG02"):
+				failure = "The scarf hid the material commission or the handoff options"
+				return []
+			var collect: Button = _action_controls().get("choice-quest MG02 collect CONFIRM")
+			if collect == null or not collect.disabled or not "木纤" in app._town_event._hint.text:
+				failure = "The scarf offered an unfunded collection"
+				return []
+			if not await _press("choice-close") or not await _wait_evidence_close():
 				return []
 		if key == "remember skip MG02-W1":
 			var second: Dictionary = app.view.town_memory
