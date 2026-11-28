@@ -225,9 +225,11 @@ var _selecting_slot := false
 var _slot_rows: Array[Dictionary] = []
 var _selected_slot := ""
 var _incompatible_slot := ""
-var _menu_actions: VBoxContainer
-var _menu_settings_heading: Label
+const PlayerMenuPresentation := preload("res://player_menu_presentation.gd")
+var _menu_presentation: PlayerMenuPresentation
 var _menu_buttons: Dictionary = {}
+var _menu_focus_entered := false
+var _rejected_menu_save := ""
 var _ending_archive_open := false
 var _closing := false
 var _restore_after_reconnect := false
@@ -1113,63 +1115,73 @@ func _clear_actions(page: VBoxContainer, buttons: Dictionary) -> void:
 
 func _build_player_menu() -> void:
 	_frame.hide()
-	var backdrop := PanelContainer.new()
-	backdrop.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	backdrop.add_theme_stylebox_override("panel", _standard_frame)
-	add_child(backdrop)
-	var center := CenterContainer.new()
-	backdrop.add_child(center)
-	var panel := PanelContainer.new()
-	panel.custom_minimum_size.x = 560
-	panel.add_theme_stylebox_override("panel", _box("172527", "41524c", 9, 24))
-	center.add_child(panel)
-	var content := VBoxContainer.new()
-	content.custom_minimum_size.y = 510
-	content.add_theme_constant_override("separation", 10)
-	panel.add_child(content)
-	_menu_settings_heading = _label(content, "设置", GOLD, 23)
-	_menu_settings_heading.hide()
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.follow_focus = true
-	content.add_child(scroll)
-	_menu_actions = VBoxContainer.new()
-	_menu_actions.size_flags_horizontal = SIZE_EXPAND_FILL
-	_menu_actions.add_theme_constant_override("separation", 10)
-	scroll.add_child(_menu_actions)
-	notice = _label(backdrop, "", MUTED, 16)
-	notice.hide()
+	var window := get_window()
+	var previous_aspect := window.content_scale_aspect
+	window.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+	_menu_presentation = PlayerMenuPresentation.new()
+	_menu_presentation.tree_exiting.connect(func() -> void: window.content_scale_aspect = previous_aspect)
+	var release_path := bundle.path_join("release-id.txt")
+	var build_id := FileAccess.get_file_as_string(release_path).strip_edges() if FileAccess.file_exists(release_path) else ""
+	_menu_presentation.compose(_field_title_font, build_id.trim_prefix("windows-"))
+	add_child(_menu_presentation)
+	_menu_presentation.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	notice = _menu_presentation.notice
 
 
 func _render_player_menu() -> void:
-	actions = _menu_actions
+	actions = _menu_presentation.actions
 	command_buttons = _menu_buttons
 	_clear_actions(actions, command_buttons)
 	theme.default_font_size = 24 if settings["大字"] else 16
 	_set_panel_text_size(settings["大字"])
-	_menu_settings_heading.visible = settings_open
+	_menu_presentation.show_page(settings_open or _selecting_slot, settings["大字"], settings["低动态"])
+	if not _incompatible_slot.is_empty():
+		_rejected_menu_save = _incompatible_slot
 	if settings_open:
+		_label(actions, "设置", GOLD, 24)
 		_settings_actions(false)
 	elif _selecting_slot:
 		_slot_actions()
 	else:
-		_label(actions, PRODUCT_TITLE, GOLD, 31)
-		_button("选择存档", "choose-slot", _show_slots)
+		var latest := _latest_menu_save()
+		var resume := _button("继续远征", "continue-run", _switch_player_scene.bind("existing", latest), not latest.is_empty())
+		resume.tooltip_text = ChapterCopy.text("UI.S01.EMPTY.SAVE_SLOT") if latest.is_empty() else latest
 		_button(ChapterCopy.text("UI.S01.BTN.NEW_GAME"), "new-cycle", _start_new_cycle)
-		_label(actions, ChapterCopy.text("UI.S01.TIP.KEYBIND_BAR"), MUTED, 16)
+		_button("选择存档", "choose-slot", _show_slots)
 		_button("设置", "settings", _show_settings)
 		_button("退出游戏", "quit", _quit)
 	if not notice.text.is_empty():
 		_label(actions, notice.text, ALERT, 16)
-	var focused: Variant = command_buttons.get(focus_key)
-	if focused is Button and not focused.disabled:
-		focused.call_deferred("grab_focus")
-	else:
-		for control: Button in command_buttons.values():
-			if not control.disabled:
-				control.call_deferred("grab_focus")
-				break
+	_menu_focus_entered = false
+	var enabled: Array[Button] = []
+	for entry: Button in command_buttons.values():
+		_menu_presentation.style_button(entry)
+		if not entry.disabled:
+			enabled.append(entry)
+			entry.focus_entered.connect(_play_menu_focus)
+	for index in range(enabled.size()):
+		var entry := enabled[index]
+		entry.focus_neighbor_top = entry.get_path_to(enabled[posmod(index - 1, enabled.size())])
+		entry.focus_neighbor_bottom = entry.get_path_to(enabled[(index + 1) % enabled.size()])
+		entry.focus_previous = entry.focus_neighbor_top
+		entry.focus_next = entry.focus_neighbor_bottom
+	var focused := command_buttons.get(focus_key) as Button
+	if not enabled.is_empty():
+		(focused if focused in enabled else enabled[0]).grab_focus.call_deferred()
+
+
+func _latest_menu_save() -> String:
+	for row: Dictionary in SlotCatalog.list_slots(data_dir):
+		if (row.primary or row.backup) and row.name != _rejected_menu_save:
+			return row.name
+	return ""
+
+
+func _play_menu_focus() -> void:
+	if _menu_focus_entered and _window_allows_playback():
+		_configure_soundscape(true)
+		_soundscape.ui("paper_focus")
+	_menu_focus_entered = true
 
 
 func _show_player_menu_after_session() -> void:
@@ -1197,7 +1209,7 @@ func _show_player_menu_after_session() -> void:
 	_close_after_save = false
 	_returning_to_menu = false
 	_first_expedition_open = false
-	focus_key = "choose-slot"
+	focus_key = ""
 	_build_player_menu()
 	print("P06 player entry pid=%d case=menu" % OS.get_process_id())
 	if not failed_slot.is_empty():

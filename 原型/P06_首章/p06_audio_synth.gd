@@ -19,6 +19,7 @@ const EFFECTS := {
 	"cancel": [0.09, 480.0, 300.0, 1.62, 0.02, 4.0, 0.25],
 	"tab": [0.07, 620.0, 580.0, 2.02, 0.03, 4.9, 0.22],
 	"place": [0.11, 248.0, 156.0, 1.70, 0.12, 4.2, 0.33],
+	"paper_focus": [0.12, 320.0, 180.0, 1.48, 0.97, 3.8, 0.28],
 }
 # Four three-second voicings, using pitches from each scene's own scale.
 const HARMONY := {
