@@ -89,7 +89,8 @@ var _town_panel_style: StyleBoxFlat
 var _frame_stack: VBoxContainer
 var _map_column: VBoxContainer
 var _body: HBoxContainer
-var _side_stack: VBoxContainer
+var _town_notes_scroll: ScrollContainer
+var _town_notes: VBoxContainer
 var _field_style := false
 var _field_frame: StyleBoxFlat
 var _field_panel: StyleBoxFlat
@@ -551,7 +552,6 @@ func _build() -> void:
 	_side_panel.add_theme_stylebox_override("panel", _standard_panel)
 	body.add_child(_side_panel)
 	var side_stack := VBoxContainer.new()
-	_side_stack = side_stack
 	side_stack.add_theme_constant_override("separation", 10)
 	_side_panel.add_child(side_stack)
 	_town_navigation = GridContainer.new()
@@ -565,6 +565,14 @@ func _build() -> void:
 	_action_scroll.follow_focus = true
 	_action_scroll.size_flags_vertical = SIZE_EXPAND_FILL
 	side_stack.add_child(_action_scroll)
+	_town_notes_scroll = ScrollContainer.new()
+	_town_notes_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_town_notes_scroll.get_v_scroll_bar().theme_type_variation = &"FieldScroll"
+	_town_notes_scroll.hide()
+	side_stack.add_child(_town_notes_scroll)
+	_town_notes = VBoxContainer.new()
+	_town_notes.size_flags_horizontal = SIZE_EXPAND_FILL
+	_town_notes_scroll.add_child(_town_notes)
 	var pages := VBoxContainer.new()
 	pages.size_flags_horizontal = SIZE_EXPAND_FILL
 	_action_scroll.add_child(pages)
@@ -1724,8 +1732,10 @@ func _mount_town(active: bool) -> void:
 		board.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 		_side_panel.reparent(_town_ui.drawer, false)
 		_side_panel.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-		_subtitle_row.reparent(_side_stack, false)
-		notice.reparent(_side_stack, false)
+		_subtitle_row.reparent(_town_notes, false)
+		notice.reparent(_town_notes, false)
+		for button in [dialogue_next, dialogue_skip]:
+			button.size_flags_vertical = SIZE_SHRINK_BEGIN
 		_frame.hide()
 		_town_ui.show()
 		_town_ui.set_drawer(_town_drawer_open, true)
@@ -1736,8 +1746,11 @@ func _mount_town(active: bool) -> void:
 		_map_column.move_child(board, 0)
 		_side_panel.reparent(_body, false)
 		_side_panel.add_theme_stylebox_override("panel", _field_panel if _field_style else _standard_panel)
+		_town_notes_scroll.hide()
 		_subtitle_row.reparent(_frame_stack, false)
 		notice.reparent(_frame_stack, false)
+		for button in [dialogue_next, dialogue_skip]:
+			button.size_flags_vertical = SIZE_SHRINK_CENTER
 		window.content_scale_aspect = _town_restore_aspect
 		_frame.show()
 
@@ -1758,6 +1771,9 @@ func _present_town() -> void:
 		"沈砚" if not guide.is_empty() else "", guide, settings["大字"], settings["低动态"], available)
 	_town_ui.set_drawer(_town_drawer_open)
 	notice.visible = notice.visible and not notice.text.is_empty()
+	_town_notes_scroll.visible = _subtitle_row.visible or notice.visible
+	var notes_height := (164.0 if settings["大字"] else 126.0) if _subtitle_row.visible else 54.0
+	_town_notes_scroll.custom_minimum_size.y = minf(notes_height, _town_ui.drawer.size.y * 0.26)
 	if available:
 		command_buttons.merge(_town_ui.buttons, true)
 
