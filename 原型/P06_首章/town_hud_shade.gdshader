@@ -4,8 +4,7 @@ render_mode unshaded;
 // The three washes sit behind the HUD, the guide, and the open town drawer.
 uniform int wash = 0;
 uniform vec2 drawer_size = vec2(426.0, 720.0);
-uniform float feather_width = 36.0;
-uniform vec2 crest_center = vec2(202.0, 113.0);
+uniform vec2 crest_center = vec2(213.0, -7.0);
 
 float leather_noise(vec2 cell) {
 	vec3 seed = fract(vec3(cell.xyx) * 0.1031);
@@ -38,27 +37,29 @@ vec4 drawer_material(vec2 uv) {
 	vec2 point = uv * drawer_size;
 	vec2 screen_step = fwidth(point);
 	float aa = max(0.12, max(screen_step.x, screen_step.y) * 0.65);
-	float edge = smoothstep(0.0, max(feather_width, 0.5), point.x);
+	float corner = 7.0;
+	vec2 edge_point = abs(point - drawer_size * 0.5) - drawer_size * 0.5 + corner;
+	float edge_distance = length(max(edge_point, vec2(0.0))) + min(max(edge_point.x, edge_point.y), 0.0) - corner;
+	float edge = 1.0 - smoothstep(-aa, aa, edge_distance);
 
-	vec3 leather = mix(vec3(0.255, 0.164, 0.101), vec3(0.095, 0.071, 0.057),
+	vec3 leather = mix(vec3(0.164, 0.114, 0.081), vec3(0.097, 0.073, 0.057),
 		smoothstep(0.03, 0.98, uv.y));
 	float pores = leather_noise(floor(point * 0.87));
 	float fiber = leather_noise(floor(point * vec2(0.41, 1.13)));
 	leather *= 1.0 + (mix(pores, fiber, 0.28) * 2.0 - 1.0) * 0.07;
 
-	float upper = compass_sketch(point - vec2(drawer_size.x - 17.0, 32.0), 120.0, aa);
-	float lower = compass_sketch(point - vec2(drawer_size.x - 28.0, drawer_size.y - 57.0), 140.0, aa);
-	leather = mix(leather, vec3(0.64, 0.46, 0.29), max(upper, lower) * 0.08);
+	float upper = compass_sketch(point - vec2(57.0, 72.0), 119.0, aa);
+	float lower = compass_sketch(point - (drawer_size - vec2(42.0, 64.0)), 135.0, aa);
+	leather = mix(leather, vec3(0.64, 0.46, 0.29), max(upper, lower) * 0.076);
 
-	vec2 rail = point - vec2(feather_width + 6.0, drawer_size.y * 0.5);
-	float fade_ends = smoothstep(0.0, 90.0, min(point.y, drawer_size.y - point.y));
-	float divider = drawn_line(rail.x, 0.5, aa) * fade_ends * smoothstep(5.0, 7.0, abs(rail.y));
-	float diamond = drawn_line((abs(rail.x) + abs(rail.y) - 4.8) * 0.7071, 0.51, aa);
-	leather = mix(leather, vec3(0.48, 0.31, 0.16), max(divider * 0.46, diamond * 0.72));
+	float outside_rail = drawn_line(edge_distance + 1.25, 0.53, aa);
+	float inside_rail = drawn_line(edge_distance + 3.5, 0.45, aa);
+	float rail = max(outside_rail * 0.40, inside_rail * 0.16);
+	leather = mix(leather, vec3(0.59, 0.44, 0.29), rail);
 
 	float amber = (1.0 - smoothstep(0.0, 90.0, length(point - crest_center))) * 0.18;
 	leather = mix(leather, vec3(0.93, 0.56, 0.25), amber);
-	return vec4(leather, edge * mix(0.88, 0.92, uv.y));
+	return vec4(leather, edge * mix(0.97, 0.94, uv.y));
 }
 
 void fragment() {

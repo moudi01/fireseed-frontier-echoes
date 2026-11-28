@@ -45,6 +45,9 @@ func _quiet_ado() -> bool:
 func start(root: Control, scenario: String) -> void:
 	app = root
 	mode = scenario
+	# The existing rule fixtures intentionally exercise optional town actions out of order.
+	# The onboarding fixture exercises the same input lock as a player session.
+	app._town_guide_enabled = mode == "town-onboarding"
 	mouse = mode == "full-mouse" or "--mouse" in OS.get_cmdline_user_args()
 	map_route_check = mouse and "--map-route-check" in OS.get_cmdline_user_args()
 	feedback_check = "--combat-feedback-check" in OS.get_cmdline_user_args()
@@ -3637,12 +3640,112 @@ func _open_town_commission() -> bool:
 	return true
 
 
+func _click_spotlight_target() -> void:
+	var target: Control = app._town_guide_target_button
+	var spotlight = app._town_spotlight
+	if target != spotlight.next_button:
+		await _wait_until(func(): return spotlight._gate.opening.has_point(spotlight._visible_target_rect().get_center()), 700)
+	var point: Vector2 = target.get_viewport().get_final_transform() * target.get_global_rect().get_center()
+	_mouse_motion(point, Vector2.ZERO, false)
+	_mouse(point, true)
+	_mouse(point, false)
+	await get_tree().process_frame
+
+
+func _commit_spotlight_target(command: String) -> bool:
+	var previous: int = app.client.frame.state_version
+	await _click_spotlight_target()
+	if not await _wait_ready():
+		return false
+	var frame: Dictionary = app.client.frame
+	if int(frame.state_version) != previous + 1:
+		failure = "Guide did not commit exactly one step: " + command
+		return false
+	steps.append({"command": command, "version": frame.state_version, "digest": frame.state_digest})
+	return true
+
+
+func _check_town_onboarding() -> void:
+	if not await _press("opening"):
+		return
+	var spotlight = app._town_spotlight
+	var version: int = app.client.frame.state_version
+	await RenderingServer.frame_post_draw
+	if spotlight._step != "commission-building" or app._town_drawer_open:
+		failure = "First town entry did not spotlight the commission building"
+		return
+	var halo: Rect2 = spotlight._halo_box
+	await _click_town_shortcut("muster")
+	if spotlight._reduced and (spotlight._pulse_left > 0.0 or spotlight._halo_box != halo):
+		failure = "The low-motion spotlight pulsed on a dark-area click"
+		return
+	_key(KEY_TAB, true)
+	_key(KEY_TAB, false)
+	await get_tree().process_frame
+	if app._town_drawer_open or app.client.frame.state_version != version \
+			or app.get_viewport().gui_get_focus_owner() != app._town_guide_target_button:
+		failure = "A dark-area press or Tab escaped the tutorial target"
+		return
+	await _capture("town-guide-building")
+	await _click_spotlight_target()
+	await get_tree().create_timer(0.28).timeout
+	if spotlight._step != "commission-action" or not app._town_ui._compact_popup \
+			or not app._town_ui.drawer.get_global_rect().has_point(app._town_guide_target_button.get_global_rect().get_center()):
+		failure = "Commission action did not carry the guide into its centered popup"
+		return
+	await _click_spotlight_target()
+	await get_tree().create_timer(0.28).timeout
+	if not spotlight._step.begins_with("confirm") or app.command_buttons.has("settings") or app.command_buttons.has("quit"):
+		failure = "Commission confirmation lost the guide or exposed system options"
+		return
+	await _capture("town-guide-confirmation")
+	if not await _commit_spotlight_target("quest commission CONFIRM"):
+		return
+	var count := 0
+	while spotlight._step == "commission-dialogue" and count < 8:
+		if app._town_notes_scroll.visible or app.command_buttons.get("dialogue next") != spotlight.next_button:
+			failure = "Commission dialogue was not kept on the independent foreground layer"
+			return
+		count += 1
+		if not await _commit_spotlight_target("dialogue next"):
+			return
+	if count < 2 or spotlight._step != "muster-building" or not app.view.commissioned:
+		failure = "Reading the accepted commission did not advance the guide to formation"
+		return
+	await _click_spotlight_target()
+	await get_tree().create_timer(0.28).timeout
+	if spotlight._step != "recommend":
+		failure = "Formation popup did not guide the first deployment"
+		return
+	await _click_spotlight_target()
+	await get_tree().create_timer(0.28).timeout
+	if not await _commit_spotlight_target("tutorial recommend CONFIRM"):
+		return
+	if spotlight._step != "depart" or not app._town_tutorial_ready():
+		failure = "The recommended formation did not unlock the departure step"
+		return
+	var supply: int = app.view.supply
+	await _click_spotlight_target()
+	await get_tree().create_timer(0.28).timeout
+	if not await _commit_spotlight_target("tutorial start"):
+		return
+	if app.view.get("phase") != "EXPLORE" or int(app.view.supply) != supply - 1 or not spotlight._step.is_empty():
+		failure = "Guided departure did not commit once and leave the town spotlight"
+		return
+	side_checks["town_onboarding"] = {"independent_dialogue_lines": count, "dark_and_tab_blocked": true,
+		"formation_ready": true, "supply_consumed": 1}
+
+
 func _check_town_shortcuts() -> void:
 	if app.view.get("phase") != "TOWN" or not app.view.get("chapter", {}).get("archived", false):
 		failure = "Town shortcuts require the archived chapter"
 		return
 	var version: int = app.client.frame.state_version
 	var supply: int = app.view.supply
+	if app._town_drawer_open:
+		_key(KEY_ESCAPE, true)
+		_key(KEY_ESCAPE, false)
+		await get_tree().process_frame
 	await _capture("town-entries")
 	if not await _click_town_shortcut("muster") or app.town_tab != "roster" or not app.board.deployment_open:
 		failure = "The muster shortcut did not open the player's deployment"
@@ -5258,6 +5361,9 @@ func _wait_until(condition: Callable, timeout_ms: int) -> bool:
 func _run() -> void:
 	if mode == "session-busy":
 		await _check_session_busy()
+	elif mode == "town-onboarding":
+		if await _wait_ready():
+			await _check_town_onboarding()
 	elif mode == "late-ado-model":
 		if await _wait_ready():
 			await _check_late_ado_model()

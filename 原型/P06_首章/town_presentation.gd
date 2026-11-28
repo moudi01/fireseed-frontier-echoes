@@ -2,8 +2,11 @@ extends Control
 
 signal action_requested(key: String)
 
+const TextFinish := preload("res://town_text.gd")
+
 const SHADE := preload("res://town_hud_shade.gdshader")
 const INK := preload("res://dialogue_ink.gdshader")
+const BACKDROP := preload("res://settings_backdrop.gdshader")
 const IVORY := Color("f2e5cd")
 const WARM := Color("e5c89c")
 const MUTED := Color("d3ba96")
@@ -24,9 +27,15 @@ var _goal: Label
 var _resources: Label
 var _materials: Label
 var _header_rule: Control
+var _blur_layer: Control
+var _blur_material: ShaderMaterial
+var _formation_shade: ColorRect
 var _drawer_layer: Control
+var _drawer_shadow: Panel
 var _drawer_shade: ColorRect
 var _drawer_rule: Control
+var _drawer_hit: Control
+var _close_popup: Button
 var _drawer_tween: Tween
 var _drawer_amount := 0.0
 var _guide_layer: Control
@@ -37,7 +46,7 @@ var _guide: Label
 var _guide_tween: Tween
 var _guide_amount := 0.0
 var _hints: Control
-var _drawer_rect := Rect2()
+var _popup_rect := Rect2()
 var _guide_top := 0.0
 var _heading_y := 0.0
 var _heading_length := 0.0
@@ -45,6 +54,9 @@ var _unit := 1.0
 var _large := false
 var _reduced := false
 var _input_available := true
+var _formation_popup := false
+var _compact_popup := false
+var _tutorial_active := false
 
 
 func compose(serif: Font) -> void:
@@ -61,15 +73,33 @@ func compose(serif: Font) -> void:
 	_speaker = _label(_guide_layer, "", Color("e4ae7d"))
 	_guide = _label(_guide_layer, "", IVORY, true)
 
+	_header_shade = _wash(self, 0)
+	_blur_layer = _region(self, true)
+	var copy := BackBufferCopy.new()
+	copy.copy_mode = BackBufferCopy.COPY_MODE_VIEWPORT
+	_blur_layer.add_child(copy)
+	var blur := _overlay(_blur_layer, Color.WHITE)
+	_blur_material = ShaderMaterial.new()
+	_blur_material.shader = BACKDROP
+	blur.material = _blur_material
+	_formation_shade = _overlay(self, Color("1a130c00"))
+
 	_drawer_layer = _region(self)
+	_drawer_shadow = Panel.new()
+	_drawer_shadow.mouse_filter = MOUSE_FILTER_IGNORE
+	_drawer_layer.add_child(_drawer_shadow)
 	_drawer_shade = _wash(_drawer_layer, 2)
 	_drawer_rule = _region(_drawer_layer)
 	_drawer_rule.draw.connect(_draw_drawer_rule)
+	_drawer_hit = _region(_drawer_layer)
 	drawer = _region(_drawer_layer)
 	drawer.clip_contents = true
+	_close_popup = _action("×")
+	_close_popup.tooltip_text = "关闭窗口"
+	_close_popup.pressed.connect(func(): action_requested.emit("close-town-popup"))
+	_drawer_layer.add_child(_close_popup)
 
 	_header = _region(self, true)
-	_header_shade = _wash(_header, 0)
 	_header_rule = _region(_header, true)
 	_header_rule.draw.connect(_draw_header)
 	_date = _label(_header, "", WARM)
@@ -95,6 +125,8 @@ func compose(serif: Font) -> void:
 
 	_hints = _region(self, true)
 	_hints.draw.connect(_draw_input_hints)
+	TextFinish.apply(_header, _serif)
+	TextFinish.apply(_guide_layer, _serif)
 	resized.connect(_layout)
 	_set_drawer_input(false)
 	_layout()
@@ -117,10 +149,28 @@ func present(day: int, goal: String, resources: String, materials: String, speak
 		_reduced = reduced
 		_apply_drawer(_drawer_amount)
 		_apply_guide(_guide_amount)
-	for button: Button in buttons.values():
-		button.visible = input_available
-		button.disabled = not input_available
+	_refresh_actions()
 	_layout()
+
+
+func set_popup_mode(formation: bool, compact: bool) -> void:
+	compact = compact and not formation
+	if _formation_popup == formation and _compact_popup == compact:
+		return
+	_formation_popup = formation
+	_compact_popup = compact
+	_layout()
+
+
+func set_tutorial_active(active: bool) -> void:
+	if _tutorial_active == active:
+		return
+	_tutorial_active = active
+	if _hints == null:
+		return
+	_hints.visible = not active
+	_apply_guide(_guide_amount)
+	_refresh_actions()
 
 
 func set_drawer(open: bool, immediate := false) -> void:
@@ -135,6 +185,8 @@ func set_drawer(open: bool, immediate := false) -> void:
 	if open:
 		_drawer_layer.show()
 		drawer.show()
+	_refresh_actions()
+	_layout_header()
 	_hints.queue_redraw()
 
 	var target := 1.0 if open else 0.0
@@ -154,35 +206,50 @@ func reset() -> void:
 
 
 func _set_drawer_input(active: bool) -> void:
+	_drawer_hit.mouse_filter = MOUSE_FILTER_STOP if active else MOUSE_FILTER_IGNORE
 	drawer.mouse_filter = MOUSE_FILTER_STOP if active else MOUSE_FILTER_IGNORE
 	drawer.mouse_behavior_recursive = MOUSE_BEHAVIOR_INHERITED if active else MOUSE_BEHAVIOR_DISABLED
 	drawer.focus_behavior_recursive = FOCUS_BEHAVIOR_INHERITED if active else FOCUS_BEHAVIOR_DISABLED
+	world.focus_behavior_recursive = FOCUS_BEHAVIOR_DISABLED if active else FOCUS_BEHAVIOR_INHERITED
+
+
+func _refresh_actions() -> void:
+	var menu_available := _input_available and not _tutorial_active
+	for button: Button in buttons.values():
+		button.visible = _input_available
+		button.disabled = not menu_available
+	_close_popup.visible = not _tutorial_active
+	_close_popup.disabled = not (menu_available and drawer_open)
+	_close_popup.focus_mode = FOCUS_ALL if menu_available and drawer_open else FOCUS_NONE
 
 
 func _apply_drawer(amount: float) -> void:
 	_drawer_amount = amount
-	var world_shift := 0.0 if _reduced else size.x * 0.035 * amount
-	world.position = Vector2(-world_shift, 0.0)
-	var enter_distance := 0.0 if _reduced else 48.0 * _unit
-	_drawer_layer.position.x = enter_distance * (1.0 - amount)
+	var enter_distance := 0.0 if _reduced else 10.0 * _unit
+	_drawer_layer.position.y = enter_distance * (1.0 - amount)
 	_drawer_layer.modulate.a = amount
 	var drawer_visible := drawer_open or amount > 0.0
 	_drawer_layer.visible = drawer_visible
 	drawer.visible = drawer_visible
+	_blur_layer.visible = amount > 0.0 and not _formation_popup
+	_blur_material.set_shader_parameter("strength", 0.34 * amount)
+	_blur_material.set_shader_parameter("blur_radius", 6.0 * amount)
+	_formation_shade.visible = amount > 0.0 and _formation_popup
+	_formation_shade.color.a = 0.17 * amount
 
 
 func _apply_guide(amount: float) -> void:
 	_guide_amount = amount
 	_guide_layer.position.y = 0.0 if _reduced else 12.0 * _unit * amount
 	_guide_layer.modulate.a = 1.0 - amount
-	_guide_layer.visible = amount < 1.0 and not _guide.text.is_empty()
+	_guide_layer.visible = amount < 1.0 and not _tutorial_active and not _guide.text.is_empty()
 
 
 func _layout() -> void:
 	if world == null or size.x < 2.0 or size.y < 2.0:
 		return
 	_unit = clampf(minf(size.x / 1280.0, size.y / 720.0), 0.35, 1.5)
-	world.size = Vector2(size.x * 1.04, size.y)
+	world.size = size
 	_drawer_layer.size = size
 	_layout_header()
 	_layout_guide()
@@ -213,6 +280,16 @@ func _layout_header() -> void:
 	_size_text(_materials, 17, 3)
 	_place(_resources, Rect2(center, 18.0 * _unit, center_width, 34.0 * _unit))
 	_place(_materials, Rect2(center, 57.0 * _unit, center_width, 48.0 * _unit))
+	_location.visible = not drawer_open
+	_goal.visible = not drawer_open
+	_materials.visible = not drawer_open
+	_resources.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT if drawer_open else HORIZONTAL_ALIGNMENT_CENTER
+	if drawer_open:
+		_place(_header_shade, Rect2(0.0, 0.0, size.x, 110.0 * _unit))
+		_size_text(_date, 23, 3)
+		_place(_date, Rect2(24.0 * _unit, 12.0 * _unit, left_width, 34.0 * _unit))
+		var resource_start := minf(207.0 * _unit, size.x * 0.22)
+		_place(_resources, Rect2(resource_start, 13.0 * _unit, center_width, 34.0 * _unit))
 
 	var cursor := size.x - 26.0 * _unit
 	for key in ["return-menu", "settings", "opening-replay"]:
@@ -244,28 +321,45 @@ func _layout_guide() -> void:
 
 
 func _layout_drawer() -> void:
-	var panel_minimum := 0.0
-	if drawer.get_child_count() > 0 and drawer.get_child(0) is Control:
-		panel_minimum = drawer.get_child(0).get_combined_minimum_size().x
-	var padding := 19.0 * _unit
-	var width := maxf((410.0 if _large else 368.0) * _unit, size.x * 0.28 - padding * 2.0)
-	width = minf(maxf(width, panel_minimum), size.x - padding * 2.0)
-	var left := size.x - width - padding
-	var top := (136.0 if _large else 133.0) * _unit
-	_drawer_rect = Rect2(left, top, width, maxf(0.0, size.y - top - 36.0 * _unit))
-	_place(drawer, _drawer_rect)
-	var fade_start := maxf(0.0, left - 36.0 * _unit)
-	_place(_drawer_shade, Rect2(fade_start, 0.0, size.x - fade_start, size.y))
-	_place(_drawer_rule, Rect2(left, top - 30.0 * _unit, width, 33.0 * _unit))
+	var ratio := Vector2(0.74, 0.76)
+	if _formation_popup:
+		ratio = Vector2(0.385, 0.80)
+	elif _compact_popup:
+		ratio = Vector2(0.42, 0.44)
+	var extent := size * ratio
+	var margin := 18.0 * _unit
+	var origin := (size - extent) * 0.5
+	if _formation_popup:
+		origin.x = size.x - extent.x - margin
+		origin.y += 10.0 * _unit
+	_popup_rect = Rect2(origin, extent)
+	_place(_drawer_shadow, _popup_rect)
+	_place(_drawer_shade, _popup_rect)
+	_place(_drawer_hit, _popup_rect)
+	var side_inset := (8.0 if _formation_popup else 15.0) * _unit
+	var content_origin := origin + Vector2(side_inset, 35.0 * _unit)
+	var content_extent := extent - Vector2(2.0 * side_inset, 49.0 * _unit)
+	_place(drawer, Rect2(content_origin, content_extent))
+	_place(_drawer_rule, Rect2(origin, extent))
+	var close_side := 36.0 * _unit
+	_close_popup.add_theme_font_size_override("font_size", maxi(16, roundi(29.0 * _unit)))
+	_place(_close_popup, Rect2(Vector2(_popup_rect.end.x - margin - close_side, origin.y + 3.0 * _unit),
+		Vector2.ONE * close_side))
+	var shadow := _style(Color.TRANSPARENT, Color.TRANSPARENT, 0)
+	shadow.set_corner_radius_all(maxi(3, roundi(7.0 * _unit)))
+	shadow.shadow_color = Color("0b0706b0")
+	shadow.shadow_size = maxi(4, roundi(16.0 * _unit))
+	shadow.shadow_offset = Vector2(0.0, 6.0 * _unit)
+	_drawer_shadow.add_theme_stylebox_override("panel", shadow)
 	var material := _drawer_shade.material as ShaderMaterial
-	material.set_shader_parameter("drawer_size", _drawer_shade.size / _unit)
-	material.set_shader_parameter("feather_width", (left - fade_start) / _unit)
-	var crest := _drawer_rule.position + _drawer_crest_center()
-	material.set_shader_parameter("crest_center", (crest - _drawer_shade.position) / _unit)
+	material.set_shader_parameter("drawer_size", extent / _unit)
+	material.set_shader_parameter("crest_center", _drawer_crest_center() / _unit)
 	_drawer_rule.queue_redraw()
 
 
 func _draw_header() -> void:
+	if drawer_open:
+		return
 	var left := size.x * 0.047
 	_diamond(_header_rule, Vector2(left + 6.0 * _unit, 45.0 * _unit), 5.3 * _unit, BRONZE, WARM)
 	var from := Vector2(left, _heading_y)
@@ -294,11 +388,16 @@ func _draw_guide_rule() -> void:
 
 
 func _draw_drawer_rule() -> void:
-	_crest(_drawer_rule, _drawer_crest_center(), _drawer_rect.size.x * 0.48)
+	var reach := minf(_popup_rect.size.x * 0.28, 132.0 * _unit)
+	_crest(_drawer_rule, _drawer_crest_center(), reach)
+	_drawer_rule.draw_set_transform(Vector2(_popup_rect.size.x * 0.5, _popup_rect.size.y + 7.0 * _unit),
+		0.0, Vector2(1.0, -1.0))
+	_crest(_drawer_rule, Vector2.ZERO, reach)
+	_drawer_rule.draw_set_transform(Vector2.ZERO)
 
 
 func _drawer_crest_center() -> Vector2:
-	return Vector2(_drawer_rect.size.x * 0.5, 10.0 * _unit)
+	return Vector2(_popup_rect.size.x * 0.5, -7.0 * _unit)
 
 
 func _crest(surface: Control, center: Vector2, reach: float) -> void:
@@ -330,9 +429,10 @@ func _draw_input_hints() -> void:
 	var px := maxi(12, roundi((17.0 if _large else 15.0) * _unit))
 	var inset := 26.0 * _unit
 	var y := size.y - (17.0 if _large else 16.0) * _unit
-	var cursor := _hint("Esc", "返回" if drawer_open else "设置", size.x - inset, y, px)
+	var cursor := _hint("Esc", "关闭" if drawer_open else "设置", size.x - inset, y, px)
 	if drawer_open:
-		_hint("Enter", "选择", cursor - 14.0 * _unit, y, px)
+		cursor = _hint("Enter", "确认", cursor - 14.0 * _unit, y, px)
+		_hint("↑↓", "选择", cursor - 14.0 * _unit, y, px)
 	else:
 		var prompt := "点击高亮建筑交互"
 		var x := cursor - 18.0 * _unit - _text_width(prompt, px)
@@ -370,22 +470,29 @@ func _taper(surface: Control, start: Vector2, end: Vector2, ink: Color) -> void:
 
 
 func _add_action(key: String, title: String) -> void:
+	var button := _action(title)
+	button.pressed.connect(func(): action_requested.emit(key))
+	_header.add_child(button)
+	buttons[key] = button
+
+
+func _action(title: String) -> Button:
 	var button := Button.new()
 	button.text = title
 	button.add_theme_font_override("font", _serif)
 	button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+	button.add_theme_stylebox_override("disabled", StyleBoxEmpty.new())
 	button.add_theme_stylebox_override("hover", _style(Color("30241bcc"), Color("867157")))
 	button.add_theme_stylebox_override("pressed", _style(Color("51382bdc"), Color("a48863")))
 	button.add_theme_stylebox_override("focus", _style(Color.TRANSPARENT, Color("edc78a"), 2))
 	button.add_theme_color_override("font_color", WARM)
+	button.add_theme_color_override("font_disabled_color", Color("a39178"))
 	button.add_theme_color_override("font_outline_color", COAL)
 	button.add_theme_constant_override("outline_size", 2)
 	for state in ["font_hover_color", "font_focus_color", "font_pressed_color"]:
 		button.add_theme_color_override(state, IVORY)
 	button.mouse_default_cursor_shape = CURSOR_POINTING_HAND
-	button.pressed.connect(func(): action_requested.emit(key))
-	_header.add_child(button)
-	buttons[key] = button
+	return button
 
 
 func _label(parent: Control, value: String, ink: Color, wrap := false) -> Label:
@@ -422,6 +529,15 @@ func _wash(parent: Control, role: int) -> ColorRect:
 	ink.set_shader_parameter("wash", role)
 	item.material = ink
 	parent.add_child(item)
+	return item
+
+
+func _overlay(parent: Control, color: Color) -> ColorRect:
+	var item := ColorRect.new()
+	item.color = color
+	item.mouse_filter = MOUSE_FILTER_IGNORE
+	parent.add_child(item)
+	item.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	return item
 
 

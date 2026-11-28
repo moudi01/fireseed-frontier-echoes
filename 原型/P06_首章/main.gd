@@ -26,6 +26,8 @@ const OpeningDialogue := preload("res://opening_dialogue.gd")
 const SceneTransition := preload("res://scene_transition.gd")
 const TownPresentation := preload("res://town_presentation.gd")
 const TownRosterRow := preload("res://town_roster_row.gd")
+const TownSpotlight := preload("res://town_spotlight.gd")
+const TownText := preload("res://town_text.gd")
 const DialogueInk := preload("res://dialogue_ink.gdshader")
 const SearchChart = preload("res://search_chart.gd")
 const CombatTile = preload("res://combat_tile.gd")
@@ -83,6 +85,9 @@ var _warning_plate: PanelContainer
 var _frame: PanelContainer
 var _side_panel: PanelContainer
 var _town_ui: TownPresentation
+var _town_spotlight: TownSpotlight
+var _town_guide_target_button: Button
+var _town_guide_enabled := true
 var _town_full_bleed := false
 var _town_drawer_open := false
 var _town_last_building := "muster"
@@ -823,7 +828,7 @@ func _refresh(row: Dictionary) -> void:
 		if _uses_compact_town_roster() and not selected_id.is_empty():
 			_sync_town_selection(previous_party)
 		if view.get("commissioned", false) and (initial_snapshot or previous_phase != "TOWN"):
-			_town_drawer_open = true
+			_town_drawer_open = not _town_guide_applies()
 		var seal_pending: bool = view.get("finale", {}).get("agla", {}).get("seal_pending", false)
 		if seal_pending and not was_seal_pending:
 			town_tab = "finale"
@@ -869,6 +874,8 @@ func _refresh(row: Dictionary) -> void:
 		notice.text = "委任已接受。" + _commission_grant_text(view.commission_receipt)
 		town_tab = "roster"
 		focus_key = "tutorial recommend CONFIRM"
+		if _town_guide_applies():
+			_town_drawer_open = false
 	if phase == "TOWN" and not previous_whistle.is_empty() and row.get("status") == "COMMITTED":
 		var next: String = view.get("whistle", {}).get("stage", "")
 		if next != previous_whistle:
@@ -1078,7 +1085,7 @@ func _notice(message: String, command := "", args: Array = []) -> void:
 			"cancel": notice.text = "施工已撤销，退款已入库。"
 			"pause": notice.text = "施工已暂停。"
 			"resume": notice.text = "施工已恢复。"
-		focus_key = "construction-list"
+		focus_key = "construction-project-" + ("hospital" if construction_project.is_empty() else construction_project)
 	elif command == "service":
 		notice.text = "补训已付款。该成员留城，下次行动结算获得 1 经验。"
 		focus_key = "rest CONFIRM"
@@ -1403,7 +1410,11 @@ func _render() -> void:
 		control.queue_free()
 	if show_confirmation:
 		actions = _confirmation_actions
-		command_buttons = _confirmation_buttons
+		command_buttons = _confirmation_buttons.duplicate()
+		for key: String in ["settings", "quit"]:
+			_confirmation_buttons[key].visible = not _town_full_bleed
+			if _town_full_bleed:
+				command_buttons.erase(key)
 	elif show_combat:
 		actions = _combat_actions
 		command_buttons = _combat_buttons
@@ -1464,7 +1475,7 @@ func _render() -> void:
 		and (confirmation.is_empty() or books_open) and view.get("town_memory", {}).is_empty()
 	if not (reading_first_expedition or reading_town_archive):
 		_archive_page.dismiss()
-	board.deployment_open = _can_edit_deployment() and phase != "FINAL_REGROUP"
+	board.deployment_open = _can_edit_deployment() and phase != "FINAL_REGROUP" and not _town_guide_applies()
 	var actions_started := Time.get_ticks_usec() if profile_panels else 0
 	if show_combat:
 		_update_combat_actions(snapshot)
@@ -1500,7 +1511,9 @@ func _render() -> void:
 					break
 		_confirmation_text.text = confirmation["text"]
 		var retry: bool = confirmation.command == "finale" and confirmation.args == ["retry", "CONFIRM"]
-		command_buttons["confirm"].text = "确认恢复整备" if retry else "确认"
+		var commission: bool = _town_full_bleed and confirmation.command == "quest" and confirmation.args == ["commission", "CONFIRM"]
+		command_buttons["confirm"].text = "确认接受" if commission else ("确认恢复整备" if retry else "确认")
+		command_buttons["confirm"].alignment = HORIZONTAL_ALIGNMENT_CENTER if _town_full_bleed else HORIZONTAL_ALIGNMENT_LEFT
 		for control in command_buttons.values():
 			control.disabled = client.busy
 	elif reading_first_expedition:
@@ -1515,7 +1528,7 @@ func _render() -> void:
 			_finished_battle(snapshot)
 		if phase == "TOWN":
 			_town_actions()
-			if show_finished:
+			if show_finished and town_tab in ["chapter", "roster"]:
 				_finished_battle(snapshot)
 		elif phase in ["RETURNED", "FAILED"]:
 			_settlement_actions()
@@ -1577,10 +1590,15 @@ func _render() -> void:
 		and (not field or not notice.text.is_empty())
 	_subtitle_row.visible = not reading_records and (subtitles.visible or _receipt_plate.visible or dialogue_next.visible)
 	_render_town_shortcuts()
+	var guided := false
 	if _town_full_bleed:
-		_present_town()
+		guided = _town_guide_applies() and not settings_open
+		_present_town(guided)
 	if settings_open:
 		_present_settings(field and not opening_lines.is_empty())
+	elif guided:
+		if _town_guide_target_button != null:
+			_grab_visible_focus.call_deferred(_town_guide_target_button)
 	elif _town_full_bleed and not _town_drawer_open:
 		if command_buttons.has(focus_key) and not command_buttons[focus_key].disabled \
 				and not _side_panel.is_ancestor_of(command_buttons[focus_key]):
@@ -1664,6 +1682,11 @@ func _render_town_shortcuts() -> void:
 		var commissioned: bool = view.get("commissioned", false)
 		var complete: bool = view.get("complete", false)
 		var guide := "" if _town_drawer_open else _town_guide_target()
+		if _town_guide_applies() and not _town_drawer_open and commissioned \
+				and _town_intro_record().is_empty() and int(view.get("supply", 0)) > 0:
+			guide = "muster"
+		elif _town_guide_applies() and not _town_intro_record().is_empty():
+			guide = ""
 		var locked := "" if commissioned else "请先在委任处登记"
 		entries = {
 			"commission": {"key": "commission", "label": "旧档案" if complete else "暮汀委任", "guide": guide == "commission"},
@@ -1730,6 +1753,95 @@ func _town_guide_target() -> String:
 	return "store" if int(view.get("supply", 0)) < 1 else "departure-gate"
 
 
+func _town_guide_applies() -> bool:
+	if not _town_guide_enabled or view.get("phase") != "TOWN" or view.get("complete", false) \
+			or int(view.get("day", 0)) != 0 or not view.get("last_trip", {}).is_empty():
+		return false
+	if not view.get("commissioned", false):
+		return true
+	var party: Array = view.get("party", [])
+	if not _town_tutorial_ready() and not _can_recommend_town_party(party):
+		return false
+	return int(view.get("supply", 0)) > 0 or int(view.get("town_roster", {}).get("copper", 0)) \
+		>= int(view.get("preparation", {}).get("supply_price", 1))
+
+
+func _can_recommend_town_party(party: Array) -> bool:
+	return not party.is_empty() and not party.any(func(member: Dictionary) -> bool:
+		return int(member.injury_days) > 0)
+
+
+func _town_intro_record() -> Dictionary:
+	var record: Variant = model.get("active")
+	return record if record is Dictionary and record.get("id") == "commission" else {}
+
+
+func _present_town_spotlight(active: bool) -> void:
+	_town_guide_target_button = null
+	if not active:
+		_town_spotlight.set_continue("", false)
+		_town_spotlight.present("", null, "", "", true, false)
+		return
+	var stage_key := ""
+	var speaker := "沈砚"
+	var line := ""
+	var caption := ""
+	var prompt := "点击此处"
+	var action := ""
+	var building := ""
+	var commissioned: bool = view.get("commissioned", false)
+	var record := _town_intro_record()
+	if not confirmation.is_empty():
+		stage_key = "confirm-" + str(confirmation.get("back", ""))
+		action = "confirm"
+		if not commissioned:
+			line = "核对委任内容，确认后就能领到队伍与补给。"
+		elif confirmation.get("args", []).has("recommend"):
+			line = "确认采用建议部署，队员就会各自就位。"
+		else:
+			line = "核对本次行动的消耗，然后确认。"
+	elif not record.is_empty():
+		stage_key = "commission-dialogue"
+		var text: Dictionary = record.get("line", {})
+		speaker = str(text.get("speaker", speaker))
+		line = str(text.get("text", ""))
+		caption = "完成阅读" if int(record.get("cursor", 0)) + 1 >= int(record.get("line_count", 1)) else "下一句"
+		prompt = ""
+	elif not commissioned:
+		stage_key = "commission-action" if _town_drawer_open else "commission-building"
+		action = "quest commission CONFIRM" if _town_drawer_open else ""
+		building = "" if _town_drawer_open else "commission"
+		line = "先点击亮处的委任处登记。接下侦路委任后，就能领到队伍与补给。"
+	elif int(view.get("supply", 0)) < 1:
+		stage_key = "supply-action" if _town_drawer_open else "supply-building"
+		action = "buy_supply 1" if _town_drawer_open else ""
+		building = "" if _town_drawer_open else "store"
+		line = "首趟侦路需要一份补给，先在远征补给处备好。"
+	elif not _town_drawer_open:
+		stage_key = "muster-building"
+		building = "muster"
+		line = "人手和补给已经登记。点击队伍整备，安排这趟出征的人选。"
+	elif not _town_tutorial_ready():
+		stage_key = "recommend"
+		action = "tutorial recommend CONFIRM"
+		line = "初次布阵可以采用建议部署。队员会直接站到合适的位置。"
+	else:
+		stage_key = "depart"
+		action = " ".join(["tutorial"] + _tutorial_departure_args())
+		line = "队员已经就位。点亮处出发，去灰栎边道查看情况。"
+	var busy: bool = client.busy
+	_town_spotlight.set_continue(caption, not busy)
+	if not caption.is_empty():
+		command_buttons["dialogue next"] = _town_spotlight.next_button
+		command_buttons.erase("dialogue skip")
+		_town_guide_target_button = _town_spotlight.next_button
+	elif not building.is_empty():
+		_town_guide_target_button = board._town_buttons.get(building)
+	else:
+		_town_guide_target_button = command_buttons.get(action)
+	_town_spotlight.present(stage_key, _town_guide_target_button, line, speaker, settings["低动态"], settings["大字"], prompt)
+
+
 func _close_town_drawer() -> void:
 	if not _town_full_bleed or not _town_drawer_open or settings_open or client.busy \
 			or not confirmation.is_empty() or not view.get("town_memory", {}).is_empty():
@@ -1751,7 +1863,11 @@ func _mount_town(active: bool) -> void:
 			_town_ui.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 			_town_ui.compose(_field_title_font)
 			_town_ui.action_requested.connect(_town_hud_action)
-			_town_panel_style = _box("00000000", "00000000", 0, 12)
+			_town_panel_style = _box("00000000", "00000000", 0, 13)
+			_town_spotlight = TownSpotlight.new()
+			add_child(_town_spotlight)
+			_town_spotlight.compose(_field_title_font)
+			_town_spotlight.next_requested.connect(_advance_dialogue.bind("next"))
 		_town_restore_aspect = window.content_scale_aspect
 		window.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
 		board.reparent(_town_ui.world, false)
@@ -1766,6 +1882,8 @@ func _mount_town(active: bool) -> void:
 		_town_ui.show()
 		_town_ui.set_drawer(_town_drawer_open, true)
 	else:
+		_town_guide_target_button = null
+		_town_spotlight.present("", null, "", "", true, false)
 		_town_ui.reset()
 		_town_ui.hide()
 		board.reparent(_map_column, false)
@@ -1783,7 +1901,7 @@ func _mount_town(active: bool) -> void:
 		_frame.show()
 
 
-func _present_town() -> void:
+func _present_town(guided: bool) -> void:
 	var resources: Dictionary = view.get("resources", {})
 	var purse := "铜币 %d    结晶 %d    补给 %d" % [
 		int(resources.get("copper", 0)), int(resources.get("crystal", 0)), int(view.get("supply", 0))]
@@ -1794,12 +1912,16 @@ func _present_town() -> void:
 		"muster": guide = "到队伍整备处确认人手和站位。拿不准，就先看看建议部署。"
 		"store": guide = "这一趟要带一份补给。先到远征补给处备好再走。"
 		"departure-gate": guide = "人和补给都齐了。从北门出发，去灰栎边道。"
-	var available: bool = not settings_open and not client.busy and confirmation.is_empty()
+	var available: bool = not settings_open and not client.busy
+	var compact_popup: bool = not confirmation.is_empty() or not view.get("commissioned", false) or town_tab == "commission"
+	var formation := not compact_popup and town_tab == "roster" and not _last_trip_open
+	_town_ui.set_popup_mode(formation, compact_popup)
+	_town_ui.set_tutorial_active(guided)
 	_town_ui.present(int(view.get("day", 0)), goal, purse, _material_totals.text,
 		"沈砚" if not guide.is_empty() else "", guide, settings["大字"], settings["低动态"], available)
 	_town_ui.set_drawer(_town_drawer_open)
 	notice.visible = notice.visible and not notice.text.is_empty()
-	_town_notes_scroll.visible = _subtitle_row.visible or notice.visible
+	_town_notes_scroll.visible = not guided and (_subtitle_row.visible or notice.visible)
 	var notes_height := (164.0 if settings["大字"] else 126.0) if _subtitle_row.visible else 54.0
 	var compact := _town_departure.visible
 	notice.add_theme_font_size_override("font_size", (16 if settings["大字"] else 13) if compact else 15)
@@ -1807,8 +1929,15 @@ func _present_town() -> void:
 	if compact:
 		notes_height = (98.0 if settings["大字"] else 77.0) if _subtitle_row.visible else 38.0
 	_town_notes_scroll.custom_minimum_size.y = minf(notes_height, _town_ui.drawer.size.y * 0.26)
-	if available:
-		command_buttons.merge(_town_ui.buttons, true)
+	TownText.apply(_side_panel, _field_title_font)
+	if available and not guided:
+		if confirmation.is_empty():
+			command_buttons.merge(_town_ui.buttons, true)
+		else:
+			command_buttons["settings"] = _town_ui.buttons["settings"]
+			for key: String in ["opening-replay", "return-menu"]:
+				_town_ui.buttons[key].disabled = true
+	_present_town_spotlight(guided)
 
 
 func _town_hud_action(key: String) -> void:
@@ -1816,6 +1945,11 @@ func _town_hud_action(key: String) -> void:
 		"opening-replay": _replay_opening()
 		"settings": _show_settings()
 		"return-menu": _return_to_menu()
+		"close-town-popup":
+			if confirmation.is_empty():
+				_close_town_drawer()
+			else:
+				_cancel_confirmation()
 
 
 func _reconnect_runtime() -> void:
@@ -2142,6 +2276,21 @@ func _build_town_preparation_styles() -> void:
 		style.set_content_margin_all(5.0)
 		theme.set_stylebox(state, "TownDepart", style)
 		theme.set_color("font_" + ("color" if state == "normal" else state + "_color"), "TownDepart", Color("1d1916"))
+	theme.set_type_variation("TownProject", "Button")
+	theme.set_font("font", "TownProject", _field_title_font)
+	for state: String in ["normal", "hover", "pressed", "hover_pressed", "focus"]:
+		var active := state in ["pressed", "hover_pressed"]
+		var item := _box("e1c8a0" if active else ("7e5d3835" if state == "hover" else "00000000"),
+			"c9975f" if state == "focus" else "9980646e", 0, 8)
+		item.set_border_width_all(0)
+		item.set_border_width(SIDE_BOTTOM, 1)
+		item.set_content_margin(SIDE_LEFT, 29)
+		item.set_content_margin(SIDE_RIGHT, 128)
+		theme.set_stylebox(state, "TownProject", item)
+	for state: String in ["font_color", "font_focus_color", "font_hover_color"]:
+		theme.set_color(state, "TownProject", Color("e6ddd0"))
+	for state: String in ["font_pressed_color", "font_hover_pressed_color"]:
+		theme.set_color(state, "TownProject", Color("251a13"))
 
 
 func _style_town_action(control: Button, type: String, pixels: int, height: float) -> void:
@@ -2315,8 +2464,7 @@ func _tutorial_preparation(party: Array, has_records: bool, compact: bool) -> vo
 		quick = HBoxContainer.new()
 		quick.add_theme_constant_override("separation", 6)
 		_town_prep_header.add_child(quick)
-	var can_recommend := not party.is_empty() and not party.any(func(member: Dictionary) -> bool:
-		return int(member.injury_days) > 0)
+	var can_recommend := _can_recommend_town_party(party)
 	var recommendation := ChapterCopy.text("UI.S03.DLG.AUTO_DEPLOY").replace("，", "，\n")
 	var recommend := _input_action("建议部署" if compact else ChapterCopy.text("UI.S03.BTN.AUTO_DEPLOY"),
 		"tutorial", ["recommend", "CONFIRM"], recommendation, can_recommend, quick)
@@ -2435,7 +2583,7 @@ func _town_tab(tab: String, project := "") -> void:
 				else:
 					focus_key = "quest archive CONFIRM" if chapter.reviewed else "quest review CONFIRM"
 		"construction":
-			focus_key = "construction-project-hospital" if project.is_empty() else "construction-list"
+			focus_key = "construction-project-" + ("hospital" if project.is_empty() else project)
 		"rescue":
 			focus_key = "rescue-roster"
 	_render()
@@ -2920,7 +3068,7 @@ func _rest_action(parent: Container = null) -> Button:
 
 
 func _select_construction(project: String) -> void:
-	focus_key = "construction-project-" + construction_project if project.is_empty() else "construction-list"
+	focus_key = "construction-project-" + project
 	construction_project = project
 	_render()
 
@@ -3190,58 +3338,145 @@ func _construction_status(project: Dictionary) -> String:
 
 func _construction_actions() -> void:
 	var work: Dictionary = view.construction
-	_label(actions, "暮汀 · 城镇施工", GOLD, 24)
-	_label(actions, "库存 %d 铜 · %d 公共结晶\n施工位 %d/%d" % [
-		int(work.funds.copper), int(work.funds.crystal), int(work.occupied), int(work.workers)], INK, 17)
+	var layout := HBoxContainer.new()
+	layout.add_theme_constant_override("separation", 23)
+	actions.add_child(layout)
+	var catalog := VBoxContainer.new()
+	catalog.size_flags_horizontal = SIZE_EXPAND_FILL
+	catalog.size_flags_stretch_ratio = 1.48
+	catalog.add_theme_constant_override("separation", 0)
+	layout.add_child(catalog)
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 8)
+	catalog.add_child(header)
+	var heading := _label(header, "暮汀 · 城镇施工", INK, 24)
+	heading.add_theme_font_override("font", _field_title_font)
+	heading.size_flags_horizontal = SIZE_EXPAND_FILL
+	heading.autowrap_mode = TextServer.AUTOWRAP_OFF
+	var capacity := _label(header, "施工位 %d/%d" % [int(work.occupied), int(work.workers)], GOLD, 16)
+	capacity.autowrap_mode = TextServer.AUTOWRAP_OFF
+	capacity.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_town_rule(catalog)
+	var divider := VSeparator.new()
+	var line := StyleBoxLine.new()
+	line.color = Color("a3896059")
+	line.vertical = true
+	line.thickness = 1
+	divider.add_theme_stylebox_override("separator", line)
+	layout.add_child(divider)
+	var detail := VBoxContainer.new()
+	detail.add_theme_constant_override("separation", 12)
+	detail.size_flags_horizontal = SIZE_EXPAND_FILL
+	layout.add_child(detail)
+	var preview: Dictionary = {}
 	for project: Dictionary in work.projects:
-		if construction_project.is_empty():
-			_button("%s · %s" % [project.name, _construction_status(project)], "construction-project-" + project.key,
-				_select_construction.bind(project.key))
-		elif project.key == construction_project:
-			_button("返回施工列表", "construction-list", _select_construction.bind(""))
-			_construction_detail(project, work.order_id)
+		if preview.is_empty() or project.key == construction_project:
+			preview = project
+	for project: Dictionary in work.projects:
+		var picked: bool = project.key == preview.key
+		var row := _button(str(project.name), "construction-project-" + project.key,
+			_select_construction.bind(project.key), true, catalog)
+		_style_town_action(row, "TownProject", 18, 43.0)
+		row.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		row.clip_text = true
+		row.toggle_mode = true
+		row.set_pressed_no_signal(picked)
+		if picked:
+			var gem := ColorRect.new()
+			gem.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			gem.color = Color("9d422d")
+			gem.rotation = PI * 0.25
+			row.add_child(gem)
+			gem.set_anchors_and_offsets_preset(PRESET_CENTER_LEFT)
+			gem.offset_left = 17
+			gem.offset_top = -6
+			gem.offset_right = 25
+			gem.offset_bottom = 2
+		var status := _construction_status(project)
+		var amount := _label(row, status, Color("58402a") if picked else Color("cabb9f"), 14 if not settings["大字"] else 17)
+		amount.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		amount.autowrap_mode = TextServer.AUTOWRAP_OFF
+		amount.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		amount.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		amount.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		amount.set_anchors_and_offsets_preset(PRESET_RIGHT_WIDE)
+		amount.offset_left = -127
+		amount.offset_right = -9
+		row.tooltip_text = status
+	if not preview.is_empty():
+		_construction_detail(preview, work.order_id, detail)
 	if int(work.occupied) > 0:
-		_rest_action()
+		_style_town_action(_rest_action(catalog), "TownQuick", 15, 33.0)
 
 
-func _construction_detail(project: Dictionary, next_id: String) -> void:
-	_label(actions, project.name + " · " + _construction_status(project), GOLD, 19)
-	_label(actions, project.effect, MUTED, 16)
+func _construction_detail(project: Dictionary, next_id: String, detail: VBoxContainer) -> void:
+	var title := _label(detail, project.name, INK, 36 if not settings["大字"] else 42)
+	title.add_theme_font_override("font", _field_title_font)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var seal := Control.new()
+	seal.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	seal.custom_minimum_size.y = 96
+	detail.add_child(seal)
+	seal.draw.connect(_draw_construction_seal.bind(seal, str(project.key)))
+	_label(detail, project.effect, INK, 17)
+	_town_rule(detail)
 	var order: Dictionary = project.get("order", {})
 	if not order.is_empty():
+		_label(detail, _construction_status(project), GOLD, 17)
 		if order.rush:
-			_label(actions, "已支付赶工费用，须等本次行动结算后调整。", MUTED, 16)
+			_label(detail, "已支付赶工费用，须等本次行动结算后调整。", MUTED, 16)
 			return
 		var refund: Dictionary = order.refund
 		_input_action("撤销施工", "facility", ["cancel", order.id, "CONFIRM"],
-			"撤销%s施工。退回 %d 铜和 %d 公共结晶。" % [project.name, int(refund.copper), int(refund.crystal)])
+			"撤销%s施工。退回 %d 铜和 %d 公共结晶。" % [project.name, int(refund.copper), int(refund.crystal)], true, detail)
 		if order.pause:
-			_input_action("暂停施工", "facility", ["pause", order.id, "CONFIRM"], "保留%s已付费用和进度，释放施工位。" % project.name)
+			_input_action("暂停施工", "facility", ["pause", order.id, "CONFIRM"],
+				"保留%s已付费用和进度，释放施工位。" % project.name, true, detail)
 		if order.resume:
-			_input_action("恢复施工", "facility", ["resume", order.id, "CONFIRM"], "恢复%s施工，占用一个自然施工位。" % project.name)
+			_input_action("恢复施工", "facility", ["resume", order.id, "CONFIRM"],
+				"恢复%s施工，占用一个自然施工位。" % project.name, true, detail)
 	elif project.has("quote"):
 		var quote: Dictionary = project.quote
 		var copper := int(quote.paid.copper)
 		var crystal := int(quote.paid.crystal)
 		var required := int(quote.required)
 		var target := int(quote.target)
-		_label(actions, "Lv%d 工期 · %d 次行动结算" % [target, required], MUTED, 16)
+		_label(detail, "Lv%d 工期 · %d 次行动结算" % [target, required], Color("b4a18b"), 15)
 		if not quote.blocker.is_empty():
 			var blocker := str(quote.blocker)
 			if project.key == "armory" and not view.get("chapter", {}).get("archived", false):
 				blocker = ChapterCopy.text("UI.S02.ERR.FACILITY_LOCKED", [str(project.name), blocker])
-			_label(actions, blocker, MUTED, 16)
-		_input_action("开工 · %d 铜 · %d 公共结晶" % [copper, crystal], "facility", ["build", project.key, str(target), next_id, "CONFIRM"],
+			_label(detail, blocker, ALERT, 16)
+		_label(detail, "所需 · %d 铜 · %d 公共结晶" % [copper, crystal], GOLD, 17)
+		var build := _input_action("开始施工", "facility", ["build", project.key, str(target), next_id, "CONFIRM"],
 			"建设%s Lv%d。支付 %d 铜和 %d 公共结晶。\n开工不耗日，%d 次后续行动结算后竣工。" % [project.name, target, copper, crystal, required],
-			quote.blocker.is_empty())
+			quote.blocker.is_empty(), detail)
+		_style_town_action(build, "TownDepart", 18, 41.0)
 	if int(project.level) > 0 and project.key in ["barracks", "armory"]:
-		_button("办理后勤服务", "construction-logistics", _town_tab.bind("logistics"))
+		_button("办理后勤服务", "construction-logistics", _town_tab.bind("logistics"), true, detail)
 		if project.key == "armory":
-			_button("制作随身道具", "construction-items", _town_tab.bind("items"))
+			_button("制作随身道具", "construction-items", _town_tab.bind("items"), true, detail)
 			if view.get("research", {}).get("delivered", false):
-				_button("查看 Agla 合成条件", "construction-agla", _town_tab.bind("research"))
+				_button("查看 Agla 合成条件", "construction-agla", _town_tab.bind("research"), true, detail)
 	if project.key == "lamp_store" and not view.get("research", {}).is_empty():
-		_button("查看遗迹研究", "construction-research", _town_tab.bind("research"))
+		_button("查看遗迹研究", "construction-research", _town_tab.bind("research"), true, detail)
+
+
+func _draw_construction_seal(canvas: Control, project: String) -> void:
+	var center := canvas.size * 0.5
+	var bronze := Color("9e7b4c79")
+	for radius in [34.0, 39.0]:
+		canvas.draw_arc(center, radius, 0.0, TAU, 64, bronze, 1.0, true)
+	var points := PackedVector2Array([Vector2(0, -33), Vector2(33, 0), Vector2(0, 33), Vector2(-33, 0), Vector2(0, -33)])
+	for i in points.size():
+		points[i] += center
+	canvas.draw_polyline(points, bronze, 1.0, true)
+	if project == "hospital":
+		canvas.draw_line(center + Vector2(-15, 0), center + Vector2(15, 0), bronze, 3.0, true)
+		canvas.draw_line(center + Vector2(0, -15), center + Vector2(0, 15), bronze, 3.0, true)
+	else:
+		canvas.draw_circle(center, 11, bronze, false, 1.4, true)
+		canvas.draw_line(center + Vector2(-18, 11), center + Vector2(18, -11), bronze, 1.4, true)
 
 
 func _service_cost(cost: Dictionary) -> String:
@@ -5812,6 +6047,9 @@ func _load_settings() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _handle_town_guide_key(event):
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventKey and _handle_opening_key(event):
 		get_viewport().set_input_as_handled()
 		return
@@ -5836,6 +6074,28 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.double_click \
 			and (not _opening_full_bleed or settings_open):
 		get_viewport().set_input_as_handled()
+
+
+func _handle_town_guide_key(event: InputEvent) -> bool:
+	if not (event is InputEventKey or event is InputEventJoypadButton) or not _town_full_bleed \
+			or settings_open or not _town_guide_applies():
+		return false
+	if not event.is_pressed() or event.is_echo():
+		return true
+	if event.is_action_pressed("ui_cancel"):
+		if not confirmation.is_empty():
+			_cancel_confirmation()
+		elif _town_drawer_open:
+			_close_town_drawer()
+		else:
+			_show_settings()
+	elif event.is_action_pressed("ui_accept") and not client.busy \
+			and is_instance_valid(_town_guide_target_button) and _town_guide_target_button.is_visible_in_tree() \
+			and not _town_guide_target_button.disabled:
+		_town_guide_target_button.pressed.emit()
+	else:
+		_town_spotlight.pulse()
+	return true
 
 
 func _handle_opening_key(event: InputEventKey) -> bool:
