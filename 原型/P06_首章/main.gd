@@ -22,6 +22,7 @@ const Board = preload("res://hex_board.gd")
 const ArchivePage = preload("res://archive_page.gd")
 const MemoryPauseCard = preload("res://memory_pause_card.gd")
 const OpeningArt = preload("res://opening_art.gd")
+const OpeningDialogue := preload("res://opening_dialogue.gd")
 const SearchChart = preload("res://search_chart.gd")
 const CombatTile = preload("res://combat_tile.gd")
 const CombatLog = preload("res://combat_log.gd")
@@ -177,6 +178,13 @@ var scarf_open := false
 var _general_evidence_open := ""
 var caption_index := 0
 var _opening_art: OpeningArt
+var _opening_dialogue: OpeningDialogue
+var _opening_intro_active := false
+var _opening_intro_finished := false
+var _opening_history_open := false
+var _opening_seen := 0
+var _opening_full_bleed := false
+var _opening_restore_aspect := Window.CONTENT_SCALE_ASPECT_KEEP
 var _search_chart: SearchChart
 var _overlook_open := false
 var _overlook_mat := ColorRect.new()
@@ -305,6 +313,8 @@ func _ready() -> void:
 	client.notice.connect(_notice)
 	client.busy_changed.connect(_busy)
 	client.contact_model_hint.connect(board.stage.prefetch_contact_models)
+	if slot_mode == "new":
+		_start_opening_intro()
 	client.boot(bundle, data_dir, case_name, slot_mode)
 	if not smoke_mode.is_empty():
 		var test_script: Script = load("res://smoke.gd")
@@ -1072,7 +1082,7 @@ func _busy(value: bool) -> void:
 		board.deployment_open = false
 		board.set_route_input(false)
 		board.set_town_shortcuts({})
-		if not settings_open:
+		if not settings_open and not _opening_intro_active:
 			for key in command_buttons:
 				command_buttons[key].disabled = key != "combat-playback" and not key.begins_with("battle-unit-") \
 					and (key != "battle-log" or view.get("phase") != "BATTLE")
@@ -1210,6 +1220,7 @@ func _show_player_menu_after_session() -> void:
 	view = {}
 	opened = false
 	captions_open = false
+	_hide_opening()
 	_dismiss_settings(true)
 	confirmation = {}
 	_main_menu = true
@@ -1301,19 +1312,26 @@ func _render() -> void:
 	if _main_menu:
 		_render_player_menu()
 		return
+	if _opening_intro_active:
+		if not client.blocked and (not _opening_intro_finished or initial_snapshot):
+			return
+		_opening_intro_active = false
+	var opening_lines: Array = view.get("opening_lines", [])
+	if not client.blocked and (not opened or captions_open) and not opening_lines.is_empty():
+		_render_opening(opening_lines)
+		return
+	_hide_opening()
 	var started := Time.get_ticks_usec() if profile_panels else 0
 	var previous_actions := actions
 	var phase: String = view.get("phase", "")
 	var snapshot: Variant = view.get("battle_view")
-	var opening_lines: Array = view.get("opening_lines", [])
-	var showing_opening: bool = not client.blocked and (not opened or captions_open) and not opening_lines.is_empty()
 	var show_confirmation: bool = not client.blocked and not settings_open and not confirmation.is_empty()
 	var reading_first_expedition: bool = _first_expedition_open and not client.blocked and not settings_open \
-		and not showing_opening and not show_confirmation
+		and not show_confirmation
 	var show_combat: bool = opened and not client.blocked and not captions_open and not settings_open \
 		and confirmation.is_empty() and phase == "BATTLE" and snapshot is Dictionary \
 		and view.get("battle_memory", {}).is_empty()
-	var field: bool = opened and not showing_opening and (phase == "BATTLE" or view.get("route", {}).get("contact_pending", false))
+	var field: bool = opened and (phase == "BATTLE" or view.get("route", {}).get("contact_pending", false))
 	_apply_field_style(field)
 	var large_recommendation: bool = show_confirmation and settings["大字"] \
 		and confirmation.get("command") == "tutorial" and confirmation.get("args") == ["recommend", "CONFIRM"]
@@ -1340,7 +1358,7 @@ func _render() -> void:
 		warning.add_theme_font_size_override("font_size", 25 if settings["大字"] else 17)
 		warning_footer.custom_minimum_size.y = 79.0 if settings["大字"] else 56.0
 	var region := str(view.get("region_name", ""))
-	if showing_opening or phase in ["TOWN", "RETURNED", "FAILED", "FIN_C"]:
+	if phase in ["TOWN", "RETURNED", "FAILED", "FIN_C"]:
 		region = "暮汀"
 	elif phase in ["FINAL_CHOICE", "FINAL_REGROUP", "FINISHED"] or not view.get("finale", {}).is_empty():
 		region = "终战"
@@ -1353,10 +1371,10 @@ func _render() -> void:
 	elif region.is_empty():
 		region = "灰栎边道"
 	area_title.text = region if field else "火种计划  /  " + region
-	location.text = "暮汀北门 · 独返" if showing_opening else _display_location()
-	_chapter_goal.text = _chapter_goal_text() if opened and not showing_opening and not client.blocked else ""
+	location.text = _display_location()
+	_chapter_goal.text = _chapter_goal_text() if opened and not client.blocked else ""
 	_chapter_goal.visible = not _chapter_goal.text.is_empty()
-	_render_resources(opened and not showing_opening)
+	_render_resources(opened)
 	save_info.text = "结果待核实" if client.blocked else "正在处理" if client.busy else "已保存 · 版本 %d" % save_version if save_version >= 0 else "存档尚未确认"
 	save_info.visible = not field or client.blocked
 	_warning_plate.visible = field and phase == "BATTLE"
@@ -1372,12 +1390,11 @@ func _render() -> void:
 	board.update_board(model if opened else {}, selected_id, save_version, settings["低动态"], settings_open,
 		_show_deployment())
 	_search_chart.present(view.get("rescue", {}) if opened and phase == "MISSING_SEARCH" else {}, settings["大字"],
-		not showing_opening and not settings_open and confirmation.is_empty() and not client.busy and not client.blocked)
-	_overlook_mat.visible = _overlook_open and not showing_opening and not client.blocked and not settings_open and confirmation.is_empty()
+		not settings_open and confirmation.is_empty() and not client.busy and not client.blocked)
+	_overlook_mat.visible = _overlook_open and not client.blocked and not settings_open and confirmation.is_empty()
 	_overlook_picture.texture = board._overlook_art if _overlook_mat.visible else null
-	_opening_art.present(str(opening_lines[caption_index].get("id", "TD001")) if showing_opening else "")
 	var reading_town_archive: bool = opened and phase == "TOWN" and (chapter_history_open or books_open) \
-		and not showing_opening and not settings_open and not client.blocked \
+		and not settings_open and not client.blocked \
 		and (confirmation.is_empty() or books_open) and view.get("town_memory", {}).is_empty()
 	if not (reading_first_expedition or reading_town_archive):
 		_archive_page.dismiss()
@@ -1430,9 +1447,7 @@ func _render() -> void:
 			and view.get("town_memory", {}).is_empty()
 		if show_finished and phase != "TOWN":
 			_finished_battle(snapshot)
-		if (not opened or captions_open) and not view.is_empty():
-			_opening_actions()
-		elif phase == "TOWN":
+		if phase == "TOWN":
 			_town_actions()
 			if show_finished:
 				_finished_battle(snapshot)
@@ -1666,27 +1681,108 @@ func _advance_dialogue(action: String) -> void:
 	client.submit("dialogue", [action])
 
 
-func _opening_actions() -> void:
-	var count: int = view.get("opening_lines", []).size()
-	_label(actions, "暮汀北门", GOLD, 26)
-	if count > 1:
-		_label(actions, "%d / %d" % [caption_index + 1, count], MUTED, 16)
-		_button("下一句字幕", "subtitle-next", _turn_caption.bind(1), caption_index + 1 < count)
-		_button("上一句字幕", "subtitle-prev", _turn_caption.bind(-1), caption_index > 0)
-	if captions_open:
-		_button("返回", "opening", _open_town)
-	elif count > 0 and caption_index == count - 1:
-		_button("重新打开", "opening-reopen-record", _open_town.bind(true))
-		_button("谁回来过", "opening-ask", _open_town.bind(true))
-		_button("先让我进去", "opening", _open_town)
+func _show_opening_layer() -> void:
+	if _opening_dialogue == null:
+		_opening_dialogue = OpeningDialogue.new()
+		add_child(_opening_dialogue)
+		_opening_dialogue.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+		_opening_dialogue.compose(_field_title_font, _opening_art)
+		_opening_dialogue.action_requested.connect(_opening_action)
+		_opening_dialogue.focus_changed.connect(_on_opening_focus)
+	if not _opening_full_bleed:
+		var window := get_window()
+		_opening_restore_aspect = window.content_scale_aspect
+		window.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+		_opening_full_bleed = true
+	_frame.hide()
+	_opening_dialogue.show()
+
+
+func _hide_opening() -> void:
+	if not _opening_full_bleed:
+		return
+	_opening_full_bleed = false
+	_opening_history_open = false
+	_opening_art.present("")
+	_opening_dialogue.hide()
+	get_window().content_scale_aspect = _opening_restore_aspect
+	_frame.show()
+
+
+func _start_opening_intro() -> void:
+	_opening_intro_active = true
+	_opening_intro_finished = false
+	_show_opening_layer()
+	_opening_dialogue.show_intro(settings["低动态"])
+	command_buttons = _opening_dialogue.buttons
+	get_tree().create_timer(1.45).timeout.connect(_finish_opening_intro)
+
+
+func _finish_opening_intro() -> void:
+	if not _opening_intro_active or _opening_intro_finished:
+		return
+	_opening_intro_finished = true
+	_render()
+
+
+func _render_opening(lines: Array) -> void:
+	_show_opening_layer()
+	caption_index = clampi(caption_index, 0, lines.size() - 1)
+	_opening_seen = maxi(_opening_seen, caption_index)
+	_opening_art.present(str(lines[caption_index].get("id", "TD001")))
+	_opening_dialogue.present(lines, caption_index, null, captions_open,
+		_opening_history_open, _opening_seen, settings["大字"])
+	_render_subtitle()
+	command_buttons = _opening_dialogue.buttons
+	if settings_open:
+		_present_settings(false)
 	else:
-		_button("跳过开场，进入暮汀", "opening", _open_town)
+		var selected := command_buttons.get(focus_key) as Button
+		if selected == null or selected.disabled:
+			var entry := "opening-history-close" if _opening_history_open else (
+				"subtitle-next" if caption_index < lines.size() - 1 else (
+					"opening" if captions_open else "opening-reopen-record"))
+			selected = command_buttons.get(entry)
+		if selected != null and not selected.has_focus():
+			_grab_visible_focus.call_deferred(selected)
+	board.set_route_input(false)
+	board.set_town_shortcuts({})
+	board.deployment_open = false
+	board.update_board(model if opened else {}, selected_id, save_version, settings["低动态"], true, false)
+	_resume_visible_presentation()
+
+
+func _on_opening_focus(key: String) -> void:
+	if not settings_open:
+		focus_key = key
+
+
+func _opening_action(key: String) -> void:
+	match key:
+		"intro-continue":
+			_finish_opening_intro()
+		"subtitle-next":
+			_turn_caption(1)
+		"subtitle-prev":
+			_turn_caption(-1)
+		"opening", "opening-skip":
+			_open_town()
+		"opening-reopen-record", "opening-ask":
+			_open_town(true)
+		"opening-history", "opening-history-close":
+			_opening_history_open = key == "opening-history"
+			focus_key = "opening-history-close" if _opening_history_open else "opening-history"
+			_render()
+		"settings":
+			_show_settings()
 
 
 func _turn_caption(offset: int) -> void:
-	caption_index += offset
-	if caption_index == view.get("opening_lines", []).size() - 1:
-		focus_key = "opening" if captions_open else "opening-reopen-record"
+	var last: int = view.get("opening_lines", []).size() - 1
+	if last < 0:
+		return
+	caption_index = clampi(caption_index + offset, 0, last)
+	focus_key = "subtitle-next" if caption_index < last else ("opening" if captions_open else "opening-reopen-record")
 	_render()
 
 
@@ -5069,6 +5165,7 @@ func _open_town(ask_about_old_company: bool = false) -> void:
 
 func _replay_opening() -> void:
 	caption_index = 0
+	_opening_history_open = false
 	captions_open = true
 	focus_key = "subtitle-next"
 	_render()
@@ -5204,6 +5301,9 @@ func _load_settings() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if event is InputEventKey and _handle_opening_key(event):
+		get_viewport().set_input_as_handled()
+		return
 	if _archive_page != null and _archive_page.visible and event is InputEventKey and event.pressed \
 			and event.keycode in [KEY_PAGEUP, KEY_PAGEDOWN]:
 		var direction := -1 if event.keycode == KEY_PAGEUP else 1
@@ -5226,11 +5326,44 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
+func _handle_opening_key(event: InputEventKey) -> bool:
+	if not _opening_full_bleed or settings_open or not event.pressed or event.is_echo():
+		return false
+	if _opening_intro_active:
+		if event.is_action_pressed("ui_accept"):
+			_finish_opening_intro()
+			return true
+		return false
+	if event.keycode == KEY_H:
+		_opening_action("opening-history-close" if _opening_history_open else "opening-history")
+		return true
+	if _opening_history_open:
+		return false
+	if event.keycode == KEY_LEFT:
+		if caption_index > 0:
+			_turn_caption(-1)
+		return true
+	if event.keycode == KEY_SPACE:
+		if command_buttons.has("subtitle-next"):
+			_turn_caption(1)
+		elif captions_open:
+			_open_town()
+		return true
+	return false
+
+
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not event.is_action_pressed("ui_cancel"):
 		return
 	if settings_open:
 		_close_settings()
+	elif _opening_intro_active:
+		_finish_opening_intro()
+	elif _opening_full_bleed:
+		if _opening_history_open:
+			_opening_action("opening-history-close")
+		else:
+			_show_settings()
 	elif _main_menu and _selecting_slot:
 		_close_slots()
 	elif _main_menu:

@@ -64,17 +64,15 @@ func _exit_tree() -> void:
 
 
 func _draw() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), Color("152023"))
-	if _plate == null:
+	var frame := Rect2(Vector2.ZERO, size)
+	draw_rect(frame, Color("121513"))
+	if _plate == null or size.x <= 0.0 or size.y <= 0.0:
 		return
-	var scale_factor := minf((size.x - 28.0) / PLATE_SIZE.x, (size.y - 28.0) / PLATE_SIZE.y)
-	if scale_factor <= 0.0:
-		return
-	var extent := PLATE_SIZE * scale_factor
-	var frame := Rect2((size - extent) * 0.5, extent)
 	var shot := FULL_SHOT
 	match _cue:
 		"TD002": shot = ARRIVAL_SHOT
 		"TD003": shot = MAYOR_SHOT
-	draw_texture_rect_region(_plate, frame, shot)
-	draw_rect(frame, Color("53615b"), false, 1.0)
+	var zoom := maxf(size.x / shot.size.x, size.y / shot.size.y)
+	var sampled := size / zoom
+	var crop := Rect2(shot.get_center() - sampled * 0.5, sampled)
+	draw_texture_rect_region(_plate, frame, crop, Color("cfc7be"))
