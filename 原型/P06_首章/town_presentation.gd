@@ -26,7 +26,7 @@ var _header: Control
 var _header_shade: ColorRect
 var _date: Label
 var _location: Label
-var _goal: Label
+var _goal: Button
 var _resources: Label
 var _materials: Label
 var _header_rule: Control
@@ -46,6 +46,10 @@ var _guide_shade: ColorRect
 var _guide_rule: Control
 var _speaker: Label
 var _guide: Label
+var _guide_hit: Button
+var _close_guide: Button
+var _guide_text := ""
+var _guide_visible := false
 var _guide_tween: Tween
 var _guide_amount := 0.0
 var _hints: Control
@@ -59,6 +63,7 @@ var _reduced := false
 var _input_available := true
 var _formation_popup := false
 var _compact_popup := false
+var _tasks_popup := false
 var _tutorial_active := false
 
 
@@ -76,6 +81,16 @@ func compose(serif: Font, sans: Font = null) -> void:
 	_guide_rule.draw.connect(_draw_guide_rule)
 	_speaker = _label(_guide_layer, "", Color("e4ae7d"))
 	_guide = _label(_guide_layer, "", IVORY, true)
+	_guide_hit = Button.new()
+	_guide_hit.focus_mode = FOCUS_NONE
+	_guide_hit.flat = true
+	_guide_hit.mouse_default_cursor_shape = CURSOR_POINTING_HAND
+	_guide_hit.pressed.connect(func(): action_requested.emit("dismiss-town-guide"))
+	_guide_layer.add_child(_guide_hit)
+	_close_guide = _action("×")
+	_close_guide.tooltip_text = "收起引导"
+	_close_guide.pressed.connect(func(): action_requested.emit("dismiss-town-guide"))
+	_guide_layer.add_child(_close_guide)
 
 	_header_shade = _wash(self, 0)
 	_blur_layer = _region(self, true)
@@ -114,7 +129,18 @@ func compose(serif: Font, sans: Font = null) -> void:
 	ink.set_shader_parameter("ink_top", Color("f3ead8"))
 	ink.set_shader_parameter("ink_bottom", Color("b9a383"))
 	_location.material = ink
-	_goal = _label(_header, "", WARM, true)
+	_goal = _action("")
+	_goal.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_goal.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_goal.add_theme_stylebox_override("normal", _style(Color("18110b55"), Color.TRANSPARENT, 0))
+	for state: String in ["normal", "hover", "pressed", "disabled"]:
+		var style := _goal.get_theme_stylebox(state)
+		style.set_content_margin(SIDE_LEFT, 8.0)
+		style.set_content_margin(SIDE_RIGHT, 8.0)
+	_goal.tooltip_text = "查看当前已接取的任务与委托"
+	_goal.pressed.connect(func(): action_requested.emit("open-town-tasks"))
+	_header.add_child(_goal)
+	buttons["open-town-tasks"] = _goal
 	_resources = _label(_header, "", IVORY, true)
 	_resources.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_materials = _label(_header, "", MUTED, true)
@@ -136,6 +162,7 @@ func compose(serif: Font, sans: Font = null) -> void:
 	_set_drawer_input(false)
 	_layout()
 	_apply_drawer(0.0)
+	_apply_guide(0.0)
 
 
 func present(day: int, goal: String, resources: String, materials: String, speaker: String,
@@ -144,26 +171,32 @@ func present(day: int, goal: String, resources: String, materials: String, speak
 	_goal.text = goal.trim_prefix("当前") if goal.begins_with("当前目标") else goal
 	if not _goal.text.is_empty() and not _goal.text.begins_with("目标"):
 		_goal.text = "目标：" + _goal.text
+	if not _goal.text.is_empty():
+		_goal.text += " ▸"
 	_resources.text = resources
 	_materials.text = materials
-	_speaker.text = speaker
-	_guide.text = guide
+	_guide_text = guide
+	if not guide.is_empty():
+		_speaker.text = speaker
+		_guide.text = guide
 	_large = large
 	_input_available = input_available
 	if _reduced != reduced:
 		_reduced = reduced
 		_apply_drawer(_drawer_amount)
 		_apply_guide(_guide_amount)
+	_refresh_guide()
 	_refresh_actions()
 	_layout()
 
 
-func set_popup_mode(formation: bool, compact: bool) -> void:
-	compact = compact and not formation
-	if _formation_popup == formation and _compact_popup == compact:
+func set_popup_mode(formation: bool, compact: bool, tasks := false) -> void:
+	compact = compact and not formation and not tasks
+	if _formation_popup == formation and _compact_popup == compact and _tasks_popup == tasks:
 		return
 	_formation_popup = formation
 	_compact_popup = compact
+	_tasks_popup = tasks
 	_layout()
 
 
@@ -174,7 +207,7 @@ func set_tutorial_active(active: bool) -> void:
 	if _hints == null:
 		return
 	_hints.visible = not active
-	_apply_guide(_guide_amount)
+	_refresh_guide()
 	_refresh_actions()
 
 
@@ -184,12 +217,11 @@ func set_drawer(open: bool, immediate := false) -> void:
 	drawer_open = open
 	if is_instance_valid(_drawer_tween):
 		_drawer_tween.kill()
-	if is_instance_valid(_guide_tween):
-		_guide_tween.kill()
 	_set_drawer_input(open)
 	if open:
 		_drawer_layer.show()
 		drawer.show()
+	_refresh_guide(immediate)
 	_refresh_actions()
 	_layout_header()
 	_hints.queue_redraw()
@@ -197,16 +229,14 @@ func set_drawer(open: bool, immediate := false) -> void:
 	var target := 1.0 if open else 0.0
 	if immediate:
 		_apply_drawer(target)
-		_apply_guide(target)
 		return
 	var duration := 0.10 if _reduced else (0.22 if open else 0.16)
 	_drawer_tween = create_tween()
 	_drawer_tween.tween_method(_apply_drawer, _drawer_amount, target, duration).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	_guide_tween = create_tween()
-	_guide_tween.tween_method(_apply_guide, _guide_amount, target, 0.12).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
 
 func reset() -> void:
+	_guide_text = ""
 	set_drawer(false, true)
 
 
@@ -220,9 +250,17 @@ func _set_drawer_input(active: bool) -> void:
 
 func _refresh_actions() -> void:
 	var menu_available := _input_available and not _tutorial_active
-	for button: Button in buttons.values():
+	for key: String in ["opening-replay", "settings", "return-menu"]:
+		var button: Button = buttons[key]
 		button.visible = _input_available
 		button.disabled = not menu_available
+	_goal.visible = not drawer_open and not _tutorial_active and not _goal.text.is_empty()
+	_goal.disabled = not (menu_available and _goal.visible)
+	var guide_available := menu_available and _guide_visible
+	_guide_layer.mouse_behavior_recursive = MOUSE_BEHAVIOR_INHERITED if guide_available else MOUSE_BEHAVIOR_DISABLED
+	_guide_hit.disabled = not guide_available
+	_close_guide.disabled = not guide_available
+	_close_guide.focus_mode = FOCUS_ALL if guide_available else FOCUS_NONE
 	_close_popup.visible = not _tutorial_active
 	_close_popup.disabled = not (menu_available and drawer_open)
 	_close_popup.focus_mode = FOCUS_ALL if menu_available and drawer_open else FOCUS_NONE
@@ -243,11 +281,27 @@ func _apply_drawer(amount: float) -> void:
 	_formation_shade.color.a = 0.17 * amount
 
 
+func _refresh_guide(immediate := false) -> void:
+	var desired := not drawer_open and not _tutorial_active and not _guide_text.is_empty()
+	if desired == _guide_visible and not immediate:
+		return
+	_guide_visible = desired
+	if is_instance_valid(_guide_tween):
+		_guide_tween.kill()
+	var target := 1.0 if desired else 0.0
+	if immediate:
+		_apply_guide(target)
+	else:
+		_guide_tween = create_tween()
+		_guide_tween.tween_method(_apply_guide, _guide_amount, target, 0.12) \
+			.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+
+
 func _apply_guide(amount: float) -> void:
 	_guide_amount = amount
-	_guide_layer.position.y = 0.0 if _reduced else 12.0 * _unit * amount
-	_guide_layer.modulate.a = 1.0 - amount
-	_guide_layer.visible = amount < 1.0 and not _tutorial_active and not _guide.text.is_empty()
+	_guide_layer.position.y = 0.0 if _reduced else 12.0 * _unit * (1.0 - amount)
+	_guide_layer.modulate.a = amount
+	_guide_layer.visible = amount > 0.0
 
 
 func _layout() -> void:
@@ -256,6 +310,7 @@ func _layout() -> void:
 	_unit = clampf(minf(size.x / 1280.0, size.y / 720.0), 0.35, 1.5)
 	world.size = size
 	_drawer_layer.size = size
+	_guide_layer.size = size
 	_layout_header()
 	_layout_guide()
 	_layout_drawer()
@@ -272,12 +327,17 @@ func _layout_header() -> void:
 	var title_px := _size_text(_location, 58, 6)
 	var title_ink := _location.material as ShaderMaterial
 	title_ink.set_shader_parameter("line_height", _serif.get_height(title_px))
-	_size_text(_goal, 20, 4)
+	var goal_px := maxi(12, roundi((24.0 if _large else 20.0) * _unit))
+	_goal.add_theme_font_size_override("font_size", goal_px)
 	_place(_date, Rect2(left + 20.0 * _unit, 30.0 * _unit, left_width, 29.0 * _unit))
 	_place(_location, Rect2(left - _unit, 59.0 * _unit, left_width, 68.0 * _unit))
 	_heading_y = 133.0 * _unit
 	_heading_length = minf(255.0 * _unit, left_width * 0.95)
-	_place(_goal, Rect2(left, 145.0 * _unit, left_width, 70.0 * _unit))
+	var goal_width := clampf(_text_width(_goal.text, goal_px) + 16.0 * _unit, 110.0 * _unit, left_width)
+	var goal_height := _sans.get_multiline_string_size(_goal.text, HORIZONTAL_ALIGNMENT_LEFT,
+		goal_width - 16.0, goal_px, -1, TextServer.BREAK_MANDATORY |
+		TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE).y + 10.0 * _unit
+	_place(_goal, Rect2(left, 145.0 * _unit, goal_width, maxf(34.0 * _unit, goal_height)))
 
 	var center_width := minf(540.0 * _unit, size.x * 0.42)
 	var center := (size.x - center_width) * 0.5
@@ -286,7 +346,6 @@ func _layout_header() -> void:
 	_place(_resources, Rect2(center, 18.0 * _unit, center_width, 34.0 * _unit))
 	_place(_materials, Rect2(center, 57.0 * _unit, center_width, 48.0 * _unit))
 	_location.visible = not drawer_open
-	_goal.visible = not drawer_open
 	_materials.visible = not drawer_open
 	_resources.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT if drawer_open else HORIZONTAL_ALIGNMENT_CENTER
 	if drawer_open:
@@ -320,7 +379,13 @@ func _layout_guide() -> void:
 	_guide_top = size.y - 166.0 * _unit - maxf(0.0, text_height - 34.0 * _unit)
 	_place(_guide_rule, Rect2(0.0, _guide_top, size.x, 35.0 * _unit))
 	_place(_guide_shade, Rect2(0.0, _guide_top - 66.0 * _unit, size.x, size.y - _guide_top + 68.0 * _unit))
-	_place(_speaker, Rect2(guide_left, _guide_top + 17.0 * _unit, guide_width, 32.0 * _unit))
+	var close_side := 33.0 * _unit
+	_close_guide.add_theme_font_size_override("font_size", maxi(15, roundi(23.0 * _unit)))
+	_place(_speaker, Rect2(guide_left, _guide_top + 17.0 * _unit, guide_width - close_side, 32.0 * _unit))
+	_place(_guide_hit, Rect2(guide_left - 12.0 * _unit, _guide_top + 12.0 * _unit,
+		guide_width + 24.0 * _unit, text_height + 55.0 * _unit))
+	_place(_close_guide, Rect2(guide_left + guide_width - close_side, _guide_top + 15.0 * _unit,
+		close_side, close_side))
 	_place(_guide, Rect2(guide_left, _guide_top + 55.0 * _unit, guide_width, text_height + 8.0 * _unit))
 	_guide_rule.queue_redraw()
 
@@ -329,6 +394,8 @@ func _layout_drawer() -> void:
 	var ratio := Vector2(0.74, 0.76)
 	if _formation_popup:
 		ratio = Vector2(0.455 if _large else 0.405, 0.80)
+	elif _tasks_popup:
+		ratio = Vector2(0.60 if _large else 0.54, 0.68 if _large else 0.62)
 	elif _compact_popup:
 		ratio = Vector2(0.46, 0.50)
 	var extent := size * ratio

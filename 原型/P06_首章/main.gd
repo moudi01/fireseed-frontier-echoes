@@ -88,6 +88,10 @@ var _town_ui: TownPresentation
 var _town_spotlight: TownSpotlight
 var _town_guide_target_button: Button
 var _town_guide_enabled := true
+var _dismissed_town_guide_key := ""
+var _town_guide_key := ""
+var _town_guide_day := -1
+var _town_guide_new_blocker := false
 var _town_full_bleed := false
 var _town_drawer_open := false
 var _town_last_building := "muster"
@@ -1649,8 +1653,9 @@ func _render() -> void:
 			"footer_usec": Time.get_ticks_usec() - footer_started, "confirmation": show_confirmation})
 
 
-func _grab_visible_focus(control: Button) -> void:
-	if not settings_open and is_instance_valid(control) and control.is_visible_in_tree() and not control.disabled:
+func _grab_visible_focus(control: Variant) -> void:
+	if not settings_open and is_instance_valid(control) and control is Button and control.is_visible_in_tree() \
+			and not control.disabled and control.get_focus_mode_with_override() != Control.FOCUS_NONE:
 		control.grab_focus()
 
 
@@ -1732,6 +1737,8 @@ func _activate_town_shortcut(key: String) -> void:
 	var complete: bool = view.get("complete", false)
 	if not commissioned and key != "commission":
 		return
+	if key == _town_guide_target():
+		_dismissed_town_guide_key = key
 	_town_drawer_open = true
 	match key:
 		"commission":
@@ -1867,7 +1874,7 @@ func _close_town_drawer() -> void:
 			or not confirmation.is_empty() or not view.get("town_memory", {}).is_empty():
 		return
 	_town_drawer_open = false
-	focus_key = ""
+	focus_key = "open-town-tasks" if town_tab == "tasks" else ""
 	_render()
 
 
@@ -1903,6 +1910,8 @@ func _mount_town(active: bool) -> void:
 		_town_ui.set_drawer(_town_drawer_open, true)
 	else:
 		_town_guide_target_button = null
+		_town_guide_day = -1
+		_town_guide_new_blocker = false
 		_town_spotlight.present("", null, "", "", true, false)
 		_town_ui.reset()
 		_town_ui.hide()
@@ -1921,28 +1930,47 @@ func _mount_town(active: bool) -> void:
 		_frame.show()
 
 
+func _town_guide_line(day: int) -> String:
+	var target := _town_guide_target()
+	if target != _town_guide_key:
+		_town_guide_new_blocker = day > 0 and day == _town_guide_day \
+			and not _town_guide_key.is_empty() and target in ["muster", "store"]
+		_dismissed_town_guide_key = _town_guide_key
+		_town_guide_key = target
+	elif day != _town_guide_day:
+		_town_guide_new_blocker = false
+	_town_guide_day = day
+	if target.is_empty() or target == _dismissed_town_guide_key or (day > 0 and not _town_guide_new_blocker):
+		return ""
+	match target:
+		"commission": return "先到左侧的委任处登记吧。城墙可以晚修一截，回来的路不能再少一条。"
+		"muster": return "到队伍整备处确认人手和站位。拿不准，就先看看建议部署。"
+		"store": return "这一趟要带一份补给。先到远征补给处备好再走。"
+		"departure-gate": return "人和补给都齐了。从北门出发，去灰栎边道。"
+	return ""
+
+
 func _present_town(guided: bool) -> void:
 	var resources: Dictionary = view.get("resources", {})
 	var purse := "铜币 %d    结晶 %d    补给 %d" % [
 		int(resources.get("copper", 0)), int(resources.get("crystal", 0)), int(view.get("supply", 0))]
-	var goal := _chapter_goal.text.trim_prefix("当前目标：")
-	var guide := ""
-	match _town_guide_target():
-		"commission": guide = "先到左侧的委任处登记吧。城墙可以晚修一截，回来的路不能再少一条。"
-		"muster": guide = "到队伍整备处确认人手和站位。拿不准，就先看看建议部署。"
-		"store": guide = "这一趟要带一份补给。先到远征补给处备好再走。"
-		"departure-gate": guide = "人和补给都齐了。从北门出发，去灰栎边道。"
+	var day := int(view.get("day", 0))
+	var goal := _chapter_goal.text
+	if goal.is_empty():
+		goal = "查看任务与委托"
+	var guide := _town_guide_line(day)
 	var available: bool = not settings_open and not client.busy
+	var tasks_popup := town_tab == "tasks" and confirmation.is_empty()
 	var compact_popup: bool = not confirmation.is_empty() or not view.get("commissioned", false) \
 		or town_tab == "commission" or (town_tab == "supplies" and not _town_has_expeditions())
 	var formation := not compact_popup and town_tab == "roster" and not _last_trip_open
-	_town_ui.set_popup_mode(formation, compact_popup)
+	_town_ui.set_popup_mode(formation, compact_popup, tasks_popup)
 	_town_ui.set_tutorial_active(guided)
-	_town_ui.present(int(view.get("day", 0)), goal, purse, _material_totals.text,
+	_town_ui.present(day, goal, purse, _material_totals.text,
 		"沈砚" if not guide.is_empty() else "", guide, settings["大字"], settings["低动态"], available)
 	_town_ui.set_drawer(_town_drawer_open)
 	notice.visible = notice.visible and not notice.text.is_empty()
-	_town_notes_scroll.visible = not guided and (_subtitle_row.visible or notice.visible)
+	_town_notes_scroll.visible = not guided and not tasks_popup and (_subtitle_row.visible or notice.visible)
 	var notes_height := (164.0 if settings["大字"] else 126.0) if _subtitle_row.visible else 54.0
 	var compact := _town_departure.visible
 	notice.add_theme_font_size_override("font_size", (16 if settings["大字"] else 13) if compact else 15)
@@ -1953,7 +1981,10 @@ func _present_town(guided: bool) -> void:
 	TownText.apply(_side_panel, _field_title_font)
 	if available and not guided:
 		if confirmation.is_empty():
-			command_buttons.merge(_town_ui.buttons, true)
+			for key: String in _town_ui.buttons:
+				var button: Button = _town_ui.buttons[key]
+				if button.visible:
+					command_buttons[key] = button
 		else:
 			command_buttons["settings"] = _town_ui.buttons["settings"]
 			for key: String in ["opening-replay", "return-menu"]:
@@ -1966,6 +1997,13 @@ func _town_hud_action(key: String) -> void:
 		"opening-replay": _replay_opening()
 		"settings": _show_settings()
 		"return-menu": _return_to_menu()
+		"dismiss-town-guide":
+			_dismissed_town_guide_key = _town_guide_target()
+			_render()
+		"open-town-tasks":
+			if not _town_drawer_open and not _town_guide_applies() and not client.busy and not settings_open:
+				_town_drawer_open = true
+				_town_tab("tasks")
 		"close-town-popup":
 			if confirmation.is_empty():
 				_close_town_drawer()
@@ -2341,12 +2379,15 @@ func _town_has_expeditions() -> bool:
 
 
 func _town_actions() -> void:
-	if not view.get("commissioned", false):
-		_town_commission_card(false)
-		return
 	var recall: Dictionary = view.get("town_memory", {})
 	if not recall.is_empty():
 		_memory_actions(recall, "remember")
+		return
+	if town_tab == "tasks":
+		_town_task_overview()
+		return
+	if not view.get("commissioned", false):
+		_town_commission_card(false)
 		return
 	if books_open:
 		_chapter_book_choices()
@@ -2459,10 +2500,166 @@ func _uses_compact_town_roster() -> bool:
 	return _town_full_bleed and town_tab == "roster" and not _last_trip_open and not view.get("complete", false)
 
 
-func _town_card_title(text: String) -> void:
-	var title := _label(actions, text, GOLD, 28 if settings["大字"] else 24)
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+func _town_task_overview() -> void:
+	_hide_town_tabs()
+	_town_prep_header.show()
+	_town_card_title("当前任务与委托", _town_prep_header)
+	_label(actions, "主线目标", GOLD, 19)
+	var goal := _chapter_goal_text().trim_prefix("当前目标：")
+	if not goal.is_empty():
+		_label(actions, goal, INK, 17)
+	if view.get("complete", false):
+		_town_task_chapter()
+	else:
+		_town_task_departure()
+	if not _town_active_tasks():
+		_label(actions, "当前无其他进行中的支线委托", MUTED, 16)
+
+
+func _town_task_departure() -> void:
+	var commissioned: bool = view.get("commissioned", false)
+	var ready := commissioned and _town_tutorial_ready()
+	var supply := int(view.get("supply", 0))
+	var steps := [
+		[commissioned, "委任登记"],
+		[ready, "队伍就位"],
+		[supply >= 1, "仓库补给 · %d / 1 份" % supply],
+		[false, "北门出发"],
+	]
+	var checklist := GridContainer.new()
+	checklist.columns = 2
+	checklist.add_theme_constant_override("h_separation", 18)
+	checklist.add_theme_constant_override("v_separation", 5)
+	actions.add_child(checklist)
+	for step: Array in steps:
+		var line := _label(checklist, ("✓  " if step[0] else "○  ") + step[1], INK if step[0] else MUTED, 16)
+		line.size_flags_horizontal = SIZE_EXPAND_FILL
+	if not commissioned:
+		_town_task_row("接受侦路委任", "到暮汀委任处登记，领取首趟整备所需的队员和补给。",
+			"前往委任处", "tasks-commission", _activate_town_shortcut.bind("commission"))
+	elif not ready:
+		_town_task_row("整备侦路小队", "安排可出征的队员上阵，再确认阵位。",
+			"前往队伍整备", "tasks-roster", _activate_town_shortcut.bind("muster"))
+	elif supply < 1:
+		_town_task_row("备齐远征补给", "首趟侦路在出发时会扣除 1 份仓库补给。",
+			"前往远征补给", "tasks-supplies", _activate_town_shortcut.bind("store"))
+	else:
+		_town_task_row("出发侦察灰栎边道", "完成沿途两场遭遇，在远眺点记录地势，再安全归城。",
+			"前往北门出发", "tasks-departure", _activate_town_shortcut.bind("departure-gate"))
+
+
+func _town_task_chapter() -> void:
+	var chapter: Dictionary = view.get("chapter", {})
+	if not chapter.get("archived", false):
+		var reviewed: bool = chapter.get("reviewed", false)
+		var detail := "旧日志已核对。将侦路调查与旧名册一并交存。" if reviewed else "侦路调查已交回。请许苇将远眺记录与旧日志核对。"
+		var command := "quest archive CONFIRM" if reviewed else "quest review CONFIRM"
+		_town_task_row("首章归档", detail, "前往旧档案", "tasks-archive", _town_tab.bind("chapter", command))
+		return
+	_label(actions, "✓  首章调查与旧名册已交存", MUTED, 16)
 	_town_rule(actions)
+	for key: String in ["hunt", "sev_hunt"]:
+		var hunt: Dictionary = view.get(key, {})
+		if not hunt.is_empty():
+			_town_task_hunt(hunt)
+
+
+func _town_task_hunt(hunt: Dictionary) -> void:
+	var id: String = hunt.id
+	var title: String = hunt.name
+	if hunt.report_ready and not hunt.reported:
+		_town_task_row(title + " · 讨伐汇报", "胜利报告已安全带回暮汀，等待交存。",
+			"前往旧档案", "tasks-report-" + id, _town_tab.bind("chapter", "quest report %s CONFIRM" % id))
+	elif not hunt.defeated:
+		var detail := "已安排讨伐。胜利后，安全带回报告。" if hunt.selected else "可在远征中安排讨伐，胜利后安全带回报告。"
+		_town_task_row(title + " · 讨伐", detail,
+			"前往远征", "tasks-hunt-" + id, _town_tab.bind("expedition", "" if hunt.selected else "challenge " + id))
+	elif not hunt.reported:
+		_town_task_row(title + " · 讨伐汇报", "已有胜利记录，尚无可交存的安全归城报告。",
+			"前往旧档案", "tasks-report-" + id, _town_tab.bind("chapter"))
+	elif hunt.awakened:
+		_label(actions, "✓  %s · 追忆已完成" % title, MUTED, 16)
+	else:
+		var records: Array = hunt.get("memory_records", [])
+		var submitted := records.filter(func(record: Dictionary) -> bool: return record.committed).size()
+		var details := "报告已交存 · 暂无可续接的追忆段落" if records.is_empty() else (
+			"报告已交存 · 追忆已提交 %d/%d 段" % [submitted, records.size()])
+		if not hunt.evidence:
+			var missing := PackedStringArray()
+			if not hunt.get("has_item", false):
+				missing.append(str(hunt.item))
+			if not hunt.get("has_testimony", false):
+				missing.append("证词")
+			details = "报告已交存 · 追忆尚缺 " + "、".join(missing)
+		_town_task_row(title + " · 追忆", details, "前往旧档案", "tasks-memory-" + id,
+			_town_tab.bind("chapter", "remember " + id if hunt.evidence and not records.is_empty() else ""))
+
+
+func _town_active_tasks() -> bool:
+	var count := actions.get_child_count()
+	for batch: Dictionary in _active_rescue_batches(view.get("rescue", {}).get("batches", [])):
+		var remaining := int(batch.deadline) - int(view.get("day", 0))
+		if remaining < 0:
+			continue
+		var status := "待接应" if batch.known else "失联"
+		var time_left := "今日截止" if remaining == 0 else "最迟第 %d 日 · 剩余 %d 日" % [int(batch.deadline), remaining]
+		_town_task_row("%s · %s %d 人" % [batch.id, status, batch.members.size()], time_left,
+			"前往搜救所", "tasks-rescue-" + batch.id, _town_tab.bind("rescue"), ALERT)
+	for task: Dictionary in view.get("book_research", []):
+		if (not task.accepted and not task.claimable) or not task.selected.is_empty():
+			continue
+		var progress := "可领奖" if task.claimable else "合格胜利 %d/3" % int(task.banked)
+		_town_task_row(task.name, progress, "前往技能", "tasks-study-" + task.id,
+			_town_tab.bind("skills", task.id, "research"))
+	var market: Dictionary = view.get("book_market", {})
+	var book: Dictionary = market.get("target", {})
+	if not book.is_empty():
+		_town_task_row("技能书定向 · " + str(book.name), "进度 %d/2" % int(market.get("progress", 0)),
+			"前往采购", "tasks-book-target", _town_tab.bind("skills", book.id, "market"))
+	var material: Dictionary = view.get("material_goal", {})
+	var target: Variant = material.get("current")
+	if target != null and not str(target).is_empty():
+		var detail := str(target)
+		for option: Dictionary in material.get("options", []):
+			if option.id == target:
+				detail = _service_cost(option.materials)
+				break
+		_town_task_row("材料委托", detail, "前往道具", "tasks-material", _town_tab.bind("items"))
+	for project: Dictionary in view.get("construction", {}).get("projects", []):
+		if not project.get("order", {}).is_empty() or project.has("legacy_remaining"):
+			_town_task_row(project.name, _construction_status(project), "前往施工",
+				"tasks-build-" + project.key, _town_tab.bind("construction", project.key))
+	if actions.get_child_count() == count:
+		return false
+	var heading := _label(actions, "已接取委托与进行中事项", GOLD, 19)
+	actions.move_child(heading, count)
+	return true
+
+
+func _town_task_row(title: String, status: String, caption: String, key: String, activate: Callable,
+		status_color := MUTED) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 16)
+	actions.add_child(row)
+	var words := VBoxContainer.new()
+	words.size_flags_horizontal = SIZE_EXPAND_FILL
+	words.add_theme_constant_override("separation", 2)
+	row.add_child(words)
+	_label(words, title, INK, 17)
+	_label(words, status, status_color, 16)
+	var go := _button(caption, key, activate, true, row)
+	_style_town_action(go, "TownQuick", 15, 34.0)
+	go.custom_minimum_size.x = 150 if settings["大字"] else 124
+	go.size_flags_horizontal = SIZE_FILL
+	go.size_flags_vertical = SIZE_SHRINK_CENTER
+	_town_rule(actions)
+
+
+func _town_card_title(text: String, parent: Container = null) -> void:
+	var header := actions if parent == null else parent
+	var title := _label(header, text, GOLD, 28 if settings["大字"] else 24)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_town_rule(header)
 
 
 func _town_card_action(control: Button) -> void:
@@ -2645,7 +2842,7 @@ func _toggle_last_trip() -> void:
 	_action_scroll.set_deferred("scroll_vertical", 0 if _last_trip_open else _last_trip_scroll)
 
 
-func _town_tab(tab: String, project := "") -> void:
+func _town_tab(tab: String, selection := "", section := "") -> void:
 	if tab != town_tab:
 		_soundscape.ui("tab")
 	_book_swap_key = ""
@@ -2654,7 +2851,7 @@ func _town_tab(tab: String, project := "") -> void:
 	chapter_history_open = false
 	remembrance_history_open = false
 	_last_trip_open = false
-	construction_project = project
+	construction_project = selection if tab == "construction" else ""
 	_protection_archive_open = false
 	_letter_open = false
 	_letter_history_open = false
@@ -2677,17 +2874,32 @@ func _town_tab(tab: String, project := "") -> void:
 	match tab:
 		"chapter":
 			var chapter: Dictionary = view.get("chapter", {})
-			if not chapter.is_empty():
+			if not selection.is_empty():
+				focus_key = selection
+			elif not chapter.is_empty():
 				if chapter.archived:
 					focus_key = "chapter-history"
 				else:
 					focus_key = "quest archive CONFIRM" if chapter.reviewed else "quest review CONFIRM"
 		"construction":
-			focus_key = "construction-project-" + ("hospital" if project.is_empty() else project)
+			focus_key = "construction-project-" + ("hospital" if selection.is_empty() else selection)
+		"skills":
+			if section == "research":
+				town_book_mode = section
+				town_book_task = selection
+				focus_key = "book-research-task-" + selection
+			elif section == "market":
+				town_book_mode = section
+				bookstore_book = selection
+				var offer: Dictionary = view.get("book_market", {}).get("offers", {}).get(selection, {})
+				bookstore_stage = offer.get("stage", bookstore_stage)
+				focus_key = "bookstore-book-" + selection
+		"expedition":
+			focus_key = selection
 		"rescue":
 			focus_key = "rescue-roster"
-	_render()
 	_action_scroll.set_deferred("scroll_vertical", 0)
+	_render()
 	if focus_key.is_empty():
 		for control: Control in command_buttons.values():
 			if control is Button and (actions.is_ancestor_of(control) or _town_departure.is_ancestor_of(control)) \
