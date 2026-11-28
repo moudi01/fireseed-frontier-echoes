@@ -25,6 +25,8 @@ var _motion_time := 0.0
 var _secondary := false
 var _large := false
 var _reduced := false
+var _settings_covered := false
+var _settings_cover_tween: Tween
 var _unit := 1.0
 var _row_height := 68.0
 
@@ -125,6 +127,23 @@ func _process(delta: float) -> void:
 	if window.visible and window.mode != Window.MODE_MINIMIZED:
 		_motion_time += delta
 		_atmosphere.set_shader_parameter("motion_time", _motion_time)
+
+
+func set_settings_cover(covered: bool, reduced: bool) -> void:
+	if _settings_covered == covered and not reduced:
+		return
+	_settings_covered = covered
+	if _settings_cover_tween != null:
+		_settings_cover_tween.kill()
+		_settings_cover_tween = null
+	var opacity := 0.0 if covered else 1.0
+	if not reduced:
+		_settings_cover_tween = create_tween().set_parallel().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	for item: Control in [_title, _seal, _rule, _scroll, _footer]:
+		if reduced:
+			item.modulate.a = opacity
+		else:
+			_settings_cover_tween.tween_property(item, "modulate:a", opacity, 0.18 if covered else 0.15)
 
 
 func _layout() -> void:

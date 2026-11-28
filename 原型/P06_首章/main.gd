@@ -123,9 +123,14 @@ var _soundscape: Node
 var _audio_revision := -1
 var _input_receipt_cue := ""
 var save_version := -1
-var settings := {"音效": true, "音乐": true, "静音": false, "大字": false, "低动态": false, "战斗数字": true}
-var volume := 100
+const DEFAULT_SETTINGS := {"音效": true, "音乐": true, "静音": false, "大字": false, "低动态": false, "战斗数字": true}
+const DEFAULT_VOLUME := 100
+var settings := DEFAULT_SETTINGS.duplicate()
+var volume := DEFAULT_VOLUME
 var settings_open := false
+var _settings_overlay: SettingsOverlay
+var _settings_focus_entered := false
+var _settings_volume_dirty := false
 var opened := false
 var captions_open := false
 var _asked_about_old_company := false
@@ -226,6 +231,7 @@ var _slot_rows: Array[Dictionary] = []
 var _selected_slot := ""
 var _incompatible_slot := ""
 const PlayerMenuPresentation := preload("res://player_menu_presentation.gd")
+const SettingsOverlay := preload("res://settings_overlay.gd")
 var _menu_presentation: PlayerMenuPresentation
 var _menu_buttons: Dictionary = {}
 var _menu_focus_entered := false
@@ -1066,9 +1072,10 @@ func _busy(value: bool) -> void:
 		board.deployment_open = false
 		board.set_route_input(false)
 		board.set_town_shortcuts({})
-		for key in command_buttons:
-			command_buttons[key].disabled = key != "combat-playback" and not key.begins_with("battle-unit-") \
-				and (key != "battle-log" or view.get("phase") != "BATTLE")
+		if not settings_open:
+			for key in command_buttons:
+				command_buttons[key].disabled = key != "combat-playback" and not key.begins_with("battle-unit-") \
+					and (key != "battle-log" or view.get("phase") != "BATTLE")
 		save_info.text = "正在处理"
 	elif _close_after_save:
 		_quit.call_deferred()
@@ -1129,18 +1136,19 @@ func _build_player_menu() -> void:
 
 
 func _render_player_menu() -> void:
+	theme.default_font_size = 24 if settings["大字"] else 16
+	_set_panel_text_size(settings["大字"])
+	_menu_presentation.show_page(_selecting_slot, settings["大字"], settings["低动态"])
+	_menu_presentation.set_settings_cover(settings_open, settings["低动态"])
+	if settings_open:
+		_present_settings(false)
+		return
 	actions = _menu_presentation.actions
 	command_buttons = _menu_buttons
 	_clear_actions(actions, command_buttons)
-	theme.default_font_size = 24 if settings["大字"] else 16
-	_set_panel_text_size(settings["大字"])
-	_menu_presentation.show_page(settings_open or _selecting_slot, settings["大字"], settings["低动态"])
 	if not _incompatible_slot.is_empty():
 		_rejected_menu_save = _incompatible_slot
-	if settings_open:
-		_label(actions, "设置", GOLD, 24)
-		_settings_actions(false)
-	elif _selecting_slot:
+	if _selecting_slot:
 		_slot_actions()
 	else:
 		var latest := _latest_menu_save()
@@ -1202,7 +1210,7 @@ func _show_player_menu_after_session() -> void:
 	view = {}
 	opened = false
 	captions_open = false
-	settings_open = false
+	_dismiss_settings(true)
 	confirmation = {}
 	_main_menu = true
 	_closing = false
@@ -1401,10 +1409,6 @@ func _render() -> void:
 			else:
 				_label(actions, "主档损坏时，试玩入口的 --recover 可从校验后的备份新建会话。", MUTED, 16)
 		focus_key = "reconnect" if client.can_reconnect else "return-menu"
-	elif settings_open:
-		_settings_actions()
-		if field and not opening_lines.is_empty():
-			_button("回看开场字幕", "opening-replay", _replay_opening)
 	elif show_confirmation:
 		if books_open and confirmation.get("command") == "book":
 			for book: Dictionary in view.chapter.books:
@@ -1419,7 +1423,7 @@ func _render() -> void:
 	elif reading_first_expedition:
 		_archive_page.show_document("first-expedition", "首章 · 只读参考", "首次远征", FIRST_EXPEDITION_REFERENCE, settings["大字"])
 		_button("返回", "first-expedition-back", _toggle_first_expedition)
-	else:
+	elif not settings_open:
 		var show_finished: bool = opened and not captions_open and phase in ["EXPLORE", "RETURNED", "FAILED", "TOWN"] \
 			and snapshot is Dictionary and snapshot.get("finished", false) and not _show_deployment() \
 			and not chapter_history_open and not remembrance_history_open and not books_open and not _last_trip_open and not _overlook_open \
@@ -1491,7 +1495,9 @@ func _render() -> void:
 	notice.visible = not reading_records and not client.save_version_incompatible \
 		and (not field or not notice.text.is_empty())
 	_subtitle_row.visible = not reading_records and (subtitles.visible or _receipt_plate.visible or dialogue_next.visible)
-	if command_buttons.has(focus_key) and not command_buttons[focus_key].disabled:
+	if settings_open:
+		_present_settings(field and not opening_lines.is_empty())
+	elif command_buttons.has(focus_key) and not command_buttons[focus_key].disabled:
 		if command_buttons[focus_key].visible:
 			_grab_visible_focus.call_deferred(command_buttons[focus_key])
 		elif command_buttons.has("combat-playback"):
@@ -1512,7 +1518,7 @@ func _render() -> void:
 
 
 func _grab_visible_focus(control: Button) -> void:
-	if is_instance_valid(control) and control.is_visible_in_tree() and not control.disabled:
+	if not settings_open and is_instance_valid(control) and control.is_visible_in_tree() and not control.disabled:
 		control.grab_focus()
 
 
@@ -5068,27 +5074,63 @@ func _replay_opening() -> void:
 	_render()
 
 
-func _settings_actions(show_heading := true) -> void:
-	if show_heading:
-		_label(actions, "设置", GOLD, 23)
-	_button("主音量 · %d%%" % volume, "volume", _cycle_volume)
-	for setting in settings.keys():
-		_button(setting + (" · 开" if settings[setting] else " · 关"), setting, _toggle.bind(setting))
-	_button("返回", "settings-back", _close_settings)
-	if not _main_menu:
-		_button("返回主菜单", "return-menu", _return_to_menu)
+func _present_settings(can_replay: bool) -> void:
+	if _settings_overlay == null:
+		var layer := CanvasLayer.new()
+		layer.layer = 10
+		add_child(layer)
+		_settings_overlay = SettingsOverlay.new()
+		layer.add_child(_settings_overlay)
+		_settings_overlay.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+		_settings_overlay.compose(_field_title_font, DEFAULT_SETTINGS, DEFAULT_VOLUME)
+		_settings_overlay.focus_changed.connect(_on_settings_focus)
+		_settings_overlay.option_toggled.connect(_toggle)
+		_settings_overlay.volume_changed.connect(_preview_settings_volume)
+		_settings_overlay.volume_committed.connect(_commit_settings_volume)
+		_settings_overlay.reset_requested.connect(_reset_settings)
+		_settings_overlay.close_requested.connect(_close_settings)
+		_settings_overlay.return_menu_requested.connect(_return_to_menu)
+		_settings_overlay.replay_requested.connect(_replay_from_settings)
+	_settings_overlay.present(settings, volume, not _main_menu, can_replay)
+	command_buttons = _settings_overlay.buttons
 
 
 func _show_settings() -> void:
+	if settings_open:
+		return
 	settings_open = true
+	_settings_focus_entered = false
 	focus_key = "volume"
 	_render()
 
 
-func _close_settings() -> void:
+func _dismiss_settings(immediate := false) -> void:
+	if _settings_volume_dirty:
+		_write_settings()
 	settings_open = false
+	if _settings_overlay != null:
+		_settings_overlay.dismiss(immediate or settings["低动态"])
+
+
+func _close_settings() -> void:
+	_dismiss_settings()
 	focus_key = "cancel" if not confirmation.is_empty() else "settings"
 	_render()
+
+
+func _on_settings_focus(key: String) -> void:
+	if not settings_open:
+		return
+	focus_key = key
+	if _settings_focus_entered and _window_allows_playback():
+		_configure_soundscape(true)
+		_soundscape.ui("settings_focus")
+	_settings_focus_entered = true
+
+
+func _replay_from_settings() -> void:
+	_dismiss_settings()
+	_replay_opening()
 
 
 func _toggle(key: String) -> void:
@@ -5097,10 +5139,25 @@ func _toggle(key: String) -> void:
 	_save_settings()
 
 
-func _cycle_volume() -> void:
-	volume = volume - 25 if volume > 0 else 100
+func _reset_settings() -> void:
+	settings = DEFAULT_SETTINGS.duplicate()
+	volume = DEFAULT_VOLUME
 	_apply_volume()
 	_save_settings()
+
+
+func _preview_settings_volume(value: int) -> void:
+	var adjusted := clampi(value, 0, 100)
+	if adjusted == volume:
+		return
+	volume = adjusted
+	_settings_volume_dirty = true
+	_apply_volume()
+
+
+func _commit_settings_volume() -> void:
+	if _settings_volume_dirty:
+		_save_settings()
 
 
 func _apply_volume() -> void:
@@ -5114,7 +5171,7 @@ func _apply_volume() -> void:
 	_configure_soundscape(_window_allows_playback())
 
 
-func _save_settings() -> void:
+func _write_settings() -> void:
 	var file := ConfigFile.new()
 	for entry in settings.keys():
 		file.set_value("presentation", entry, settings[entry])
@@ -5122,6 +5179,12 @@ func _save_settings() -> void:
 	file.set_value("presentation", "battle_pace", _battle_pace)
 	if DirAccess.make_dir_recursive_absolute(data_dir) != OK or file.save(data_dir.path_join("display.cfg")) != OK:
 		notice.text = "本次显示设置已生效，设置文件未能保存。"
+	else:
+		_settings_volume_dirty = false
+
+
+func _save_settings() -> void:
+	_write_settings()
 	_render()
 
 
@@ -5132,8 +5195,8 @@ func _load_settings() -> void:
 			var found: Variant = file.get_value("presentation", key, settings[key])
 			if found is bool:
 				settings[key] = found
-		var stored_volume: Variant = file.get_value("presentation", "volume", 100)
-		if stored_volume is int and stored_volume in [0, 25, 50, 75, 100]:
+		var stored_volume: Variant = file.get_value("presentation", "volume", DEFAULT_VOLUME)
+		if stored_volume is int and stored_volume >= 0 and stored_volume <= 100:
 			volume = stored_volume
 		var stored_pace: Variant = file.get_value("presentation", "battle_pace", 1)
 		if stored_pace is int and stored_pace >= 0 and stored_pace < BATTLE_PACES.size():
@@ -5229,6 +5292,8 @@ func _quit() -> void:
 			notice.text = "等待操作保存后返回主菜单。" if _returning_to_menu else "等待正在提交的操作完成后再退出。"
 			notice.show()
 			return
+	if _settings_volume_dirty:
+		_write_settings()
 	_closing = true
 	if _battle_timer != null:
 		_battle_timer.stop()
