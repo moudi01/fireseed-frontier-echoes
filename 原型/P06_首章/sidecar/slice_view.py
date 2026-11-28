@@ -310,6 +310,9 @@ def member_view(m):
     row['name'] = row['name'] or NAMES.get(row['unit_id'])
     row['display_name'] = row['name'] or member_label(row['unit_id'], row['instance_id'])
     row['max_hp'] = m['stats']['hp']
+    row['stats'] = {key: m['stats'].get(key, 0) for key in ('physical_attack', 'magic_attack',
+                    'healing_power', 'physical_defense', 'magic_defense')}
+    row['range'] = m.get('range', 0)
     row['deployable'] = deployable(m) and m['hp'] > 0 and m['erosion'] < 100
     row['equipment'] = [item['instance_id'] for item in m.get('gear_instances', [])]
     return row
@@ -1560,16 +1563,20 @@ def preparation_view(game, members):
         m['heal_cost'] = math.ceil(missing / HEAL_HP_PER_COPPER) if missing > 0 else 0
         m['next_xp'] = levels['experience_per_step'][m['level'] - 1] if m['level'] < levels['maximum'] else 0
     archived = 'ST-104' in state['campaign']['facts']
+    recruits = [('M01', '护运枪卫')]
+    if archived or state['capture_batches']:
+        recruits += [('M02', '野战药师'), ('M03', '弩机匠'), ('M04', '雾术师')]
     prepare = {
         'supply_price': economy['supply_copper'],
         'level_price': economy['level_copper'], 'care_scheduled': state['care_target'],
+        'recruits': [dict(id=key, name=rules['mercenaries'][key].get('name', name),
+                          stats=rules['mercenaries'][key]['ranges'], range=rules['mercenaries'][key]['range'],
+                          cost=2, price=economy['mercenary_recruit_copper']) for key, name in recruits],
         'deployment_error': deployment_error(game, None if archived or state['capture_batches'] else 'OPEN'),
     }
     if archived or state['capture_batches']:
         prepare.update({
             'medical_cap': facilities.medical_cap(game),
-            'recruits': [{'id': key, 'name': rules['mercenaries'][key].get('name', name)}
-                         for key, name in (('M02', '野战药师'), ('M03', '弩机匠'), ('M04', '雾术师'))],
         })
     return prepare
 
@@ -2271,6 +2278,8 @@ def make_view(game, ledger, primary, committed_save_version=None):
     town = state['phase'] == 'TOWN' and 'ST-101' in facts
     history = state.get('completed_history') if town else None
     last_summary = history[-1].get('summary') if history else None
+    trip_records = [{key: summary.get(key) for key in ('settlement_id', 'day', 'result', 'battles')}
+                    for trip in (history or []) if (summary := trip.get('summary')) and summary.get('result')]
     commission = commission_receipt(facts['ST-101']) if town else {}
     hometown = [member_view(m) for m in state['home_roster']] if town else []
     prepare = preparation_view(game, party + hometown) if town else {}
@@ -2337,6 +2346,7 @@ def make_view(game, ledger, primary, committed_save_version=None):
             'gear_claims': cap - state['debits'].get('gear_claims', 0),
             'settlement': summary,
             'last_trip': settlement_view(game, last_summary) if last_summary and last_summary.get('result') else {},
+            'trip_records': trip_records,
             'battle_view': snapshot,
             'battle_results': [{key: row.get(key) for key in ('encounter_id', 'battle_id', 'result', 'tick')}
                                for row in reports],

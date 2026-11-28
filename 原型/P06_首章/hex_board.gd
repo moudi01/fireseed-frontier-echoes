@@ -5,6 +5,7 @@ signal deployment_dropped(id: String, cell: Vector2i)
 signal deployment_rejected(message: String)
 signal deployment_selected(id: String)
 signal deployment_withdrawn(id: String)
+signal deployment_drop_zone_left
 signal battle_actor_selected(id: String)
 signal route_site_selected(id: String)
 signal overlook_requested()
@@ -110,6 +111,7 @@ var deployment_open := false:
 		if not value:
 			cancel_deployment_drag()
 var deployment_target: Callable
+var town_inspection := false
 var reserve_zone: PanelContainer
 var _reserve_label: Label
 var _reserve_style: StyleBoxFlat
@@ -393,7 +395,7 @@ func _refresh() -> void:
 	if not _show_deployment:
 		_deploy_hover_cell = Vector2i(999, 999)
 	var terrain_state := [size, _town, _battle_mode, _sideways, art_path, slice.get("region"), slice.get("site"),
-		phase == "MISSING_SEARCH", _show_deployment, _gray_oak_field, _layout_cells, _deployment_cells(),
+		phase == "MISSING_SEARCH", _show_deployment, town_inspection, _gray_oak_field, _layout_cells, _deployment_cells(),
 		_overlook_width, overlook_path, impact_font_size, _mirror_court, _salt_crossing, _forge_crossing, _citadel_ring,
 		_rg04_lakeshore, map_data.get("forge_anchors", [])]
 	var terrain_changed := terrain_state != _terrain_state
@@ -409,7 +411,7 @@ func _refresh() -> void:
 	stage.apply(snapshot if phase == "BATTLE" or terminal else {}, _restore_pose, deployment, enemies)
 	if not contact_enemy_id.is_empty():
 		stage.inspect_contact_enemy(contact_enemy_id)
-	reserve_zone.visible = _show_deployment
+	reserve_zone.visible = _show_deployment and not _town_full_bleed
 	reserve_zone.position = Vector2(size.x * 0.067, size.y - 112.0) if _town_yard and _town_full_bleed else Vector2(30, 24)
 	if _show_deployment:
 		var spent := 0
@@ -812,7 +814,7 @@ func _draw_terrain() -> void:
 			ForgeCrossing.draw_terrain(_terrain, coordinate_map, terrain, _scale, _sideways, map_data.get("forge_anchors", []))
 		else:
 			_draw_ground_obstacles(fortress)
-	if _show_deployment:
+	if _show_deployment and not town_inspection:
 		_draw_deployment_grid(fortress)
 		if not (_town_yard and _town_full_bleed):
 			_draw_board_legend("┅ 部署格     拖动队员调整阵位")
@@ -2121,14 +2123,16 @@ func _gui_input(event: InputEvent) -> void:
 			queue_redraw()
 	if event is InputEventMouseButton and not event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		if not get_viewport().gui_is_dragging():
-			if deployment_open:
+			if deployment_open or town_inspection:
 				var member := _deployment_member(event.position)
 				if not member.is_empty():
 					deployment_selected.emit(member)
 					accept_event()
 					return
 			var cell := _cell_at(event.position)
-			if coordinate_map.has(cell) and (not _town_full_bleed or deployment_open):
+			var field_cell := not _town_full_bleed and coordinate_map.has(cell)
+			var town_cell := _town_full_bleed and deployment_open and cell in _deployment_cells().map(cell_index)
+			if field_cell or town_cell:
 				cell_selected.emit(cell)
 				accept_event()
 			elif _town_yard and _town_full_bleed:
@@ -2230,7 +2234,7 @@ func _get_drag_data(point: Vector2) -> Variant:
 	if not deployment_open:
 		return null
 	var id := _deployment_member(point)
-	return null if id.is_empty() else begin_deployment_drag(point, id)
+	return null if id.is_empty() else begin_deployment_drag(point, id, "board")
 
 
 func _deployment_member(point: Vector2) -> String:
@@ -2285,12 +2289,15 @@ func focus_battle_actor(id: String) -> void:
 		_overlay.queue_redraw()
 
 
-func begin_deployment_drag(_local: Vector2, id: String) -> Variant:
+func begin_deployment_drag(_local: Vector2, id: String, origin := "party") -> Variant:
 	if not deployment_open:
 		return null
-	for member in slice.get("party", []):
-		if member.instance_id != id or not member.deployable or int(member.injury_days) > 0:
+	var members: Array = slice.get("town_roster", {}).get("home", []) if origin == "home" else slice.get("party", [])
+	for member in members:
+		if member.instance_id != id:
 			continue
+		if not _town_full_bleed and (not member.deployable or int(member.injury_days) > 0):
+			return null
 		var preview := PanelContainer.new()
 		preview.position = Vector2(14, 17)
 		preview.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -2307,13 +2314,29 @@ func begin_deployment_drag(_local: Vector2, id: String) -> Variant:
 		_drag_label.text = member.get("display_name", "队员")
 		preview.add_child(_drag_label)
 		set_drag_preview(preview)
-		_deployment_drag = {"deploy_member": id, "caption": _drag_label.text}
+		_deployment_drag = {"deploy_member": id, "caption": _drag_label.text, "origin": origin}
 		return _deployment_drag
 	return null
 
 
 func _is_deployment_drag(data: Variant) -> bool:
 	return deployment_open and data is Dictionary and is_same(data, _deployment_drag)
+
+
+func preview_roster_drop(data: Variant, hint: String) -> bool:
+	if not _is_deployment_drag(data):
+		return false
+	_clear_drop_hint()
+	if is_instance_valid(_drag_label):
+		_drag_label.text = data.caption + " · " + hint
+	return true
+
+
+func take_roster_drop(data: Variant) -> bool:
+	if not _is_deployment_drag(data):
+		return false
+	_deployment_drag = null
+	return true
 
 
 func cancel_deployment_drag() -> bool:
@@ -2332,6 +2355,7 @@ func cancel_deployment_drag() -> bool:
 func _can_drop_data(_position: Vector2, data: Variant) -> bool:
 	if not _is_deployment_drag(data):
 		return false
+	deployment_drop_zone_left.emit()
 	_drop_cell = _cell_at(_pointer)
 	var destination: Dictionary = deployment_target.call(data.deploy_member, _drop_cell)
 	_drop_allowed = not destination.has("error")
@@ -2415,3 +2439,4 @@ func _finish_deployment_drag() -> void:
 	_clear_drop_hint()
 	_clear_reserve_hint()
 	_drag_label = null
+	deployment_drop_zone_left.emit()

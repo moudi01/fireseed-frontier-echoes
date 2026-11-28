@@ -91,6 +91,16 @@ func _press(key: String, accept_confirmation := true) -> bool:
 	if not failure.is_empty():
 		return false
 	await get_tree().process_frame
+	if app.town_tab == "roster" and app.view.get("phase") == "TOWN" and not app.command_buttons.has(key):
+		var parts := key.split(" ")
+		if parts[0] == "squad" and parts.size() == 3 and parts[2] == "on":
+			if not await _press("member-" + parts[1]):
+				return false
+		var sections := {"care": "inspect-care", "heal": "inspect-care", "equip": "inspect-gear",
+			"unequip": "inspect-gear", "stance": "inspect-stance"}
+		if sections.has(parts[0]) and app.command_buttons.has(sections[parts[0]]):
+			if not await _press(sections[parts[0]]):
+				return false
 	var button: Variant = app.command_buttons.get(key)
 	if not button is Button or button.disabled:
 		failure = "Unavailable control: %s at %s keys %s" % [key, app.view.get("site"), app.command_buttons.keys()]
@@ -189,6 +199,12 @@ func _capture(mark: String) -> void:
 
 
 func _command(key: String, route_point := Vector2.INF) -> bool:
+	var return_to_roster: bool = key.begins_with("recruit ") and app.town_tab == "roster" and app.view.get("phase") == "TOWN"
+	if return_to_roster:
+		if not await _press("town-recruit-open"):
+			return false
+		if not app.command_buttons.has(key) and not await _press("town-recruit-" + key.get_slice(" ", 1)):
+			return false
 	var before := int(app.client.frame.get("state_version", -1))
 	var started := Time.get_ticks_usec()
 	var site := key.get_slice(" ", 1)
@@ -225,7 +241,7 @@ func _command(key: String, route_point := Vector2.INF) -> bool:
 		if app.board.show_models and not _visible_landmark(site):
 			failure = "Landmark was outside the 3D camera: " + site
 			return false
-	return true
+	return not return_to_roster or await _press("town-recruit-back")
 
 
 func _route_anchor(site: String) -> Vector2:
@@ -464,9 +480,15 @@ func _keyboard_deploy() -> bool:
 		if not member["deployed"] or not member["position"] in app.view["town_deploy_cells"]:
 			continue
 		var member_id: String = member["instance_id"]
-		var point: Array = member["position"]
 		var face := (int(member["facing"]) + 1) % 6
-		return await _press("member-" + member_id) and await _press_cell("cell-%d-%d" % point) and await _press("facing") and await _command("place %s %d %d %d" % [member_id, point[0], point[1], face])
+		var version := int(app.client.frame.state_version)
+		if not await _press("member-" + member_id) or not await _press("facing"):
+			return false
+		var rotated: Dictionary = app._town_member(member_id, app.view.party)
+		if int(app.client.frame.state_version) != version + 1 or int(rotated.facing) != face:
+			failure = "Keyboard turn did not save the new facing once"
+			return false
+		return true
 	failure = "No deployed member on a legal town cell"
 	return false
 
@@ -5804,8 +5826,8 @@ func _check_return_state() -> void:
 		failure = "The slot did not reopen on town preparation"
 		return
 	if "--return-no-history" in OS.get_cmdline_user_args():
-		if app.command_buttons.has("last-trip") or app.command_buttons.has("last-trip-rescue") \
-				or not app.view.get("last_trip", {}).is_empty() or not app.command_buttons.has("recruit M01"):
+		if not app.view.get("last_trip", {}).is_empty() or not app.command_buttons.has("town-recruit-open") \
+				or not await _press("journal") or not _panel_has("暂无远征记录"):
 			failure = "A commissioned slot with no history showed a trip or lost ordinary preparation"
 		return
 	var hashes := _return_state_files()
@@ -5813,27 +5835,29 @@ func _check_return_state() -> void:
 	var trip: Dictionary = app.view.get("last_trip", {})
 	var captives: Array = trip.get("captured_ids", [])
 	var rescue := "rescue CAP-0001 CONFIRM"
+	if _panel_has("上趟结算") or not await _press("journal"):
+		failure = "The saved settlement did not move to the HUD journal"
+		return
 	if trip.get("result") != "DEFEAT" or int(trip.get("battles", 0)) != 2 or captives.size() != 8 \
 			or not _panel_has("上趟结算 · 第 1 日 · 战斗败北") or not _panel_has("损失物资  铜 ×6") \
 			or not _panel_has("待救回 8 人 · 最迟第 4 日救回"):
 		failure = "Town preparation omitted the saved first-trip loss, captive count or deadline"
 		return
-	if not await _press("last-trip"):
-		return
 	var names: Array = captives.map(func(id): return trip.get("member_labels", {}).get(id, ""))
 	if names.has("") or not _panel_has("结算时被俘  " + "、".join(names)) or not _panel_has("损失物资  铜 ×6") \
-			or not await _wait_focus("last-trip-back") or app._can_edit_deployment():
+			or app._can_edit_deployment() or app._town_ui._has_unread_journal:
 		failure = "The read-only settlement did not list the eight captured members or focus Back"
 		return
-	if not await _press("last-trip-back") or not await _wait_focus("last-trip") \
-			or not await _press("last-trip") or not await _press("last-trip-rescue"):
+	_key(KEY_ESCAPE, true)
+	_key(KEY_ESCAPE, false)
+	if not await _wait_focus("journal") or not await _press("journal") or not await _press("last-trip-rescue"):
 		return
 	if not _rescue_preparation_shown(rescue, "请先招募队员"):
 		return
 	if not await _wait_focus("rescue-roster") or app._action_scroll.scroll_vertical != 0:
 		failure = "The rescue office opened away from the transfer point and deadline"
 		return
-	if not await _press("rescue-roster") or not await _check_rescue_presentation():
+	if not await _press("rescue-roster") or not await _press("journal") or not await _check_rescue_presentation():
 		return
 	if app.client.frame != frame or _return_state_files() != hashes or hashes.values().has(""):
 		failure = "Reviewing and returning from the settlement or rescue office changed save, backup or ledger"
@@ -5845,8 +5869,7 @@ func _check_return_state() -> void:
 		for day in range(1, 4):
 			if not await _command("rest CONFIRM"):
 				return
-		if not _panel_has("到期失救 8 人") or _panel_has("最迟第 4 日救回") \
-				or not await _press("last-trip") or not _panel_has("到期失救 8 人") \
+		if not await _press("journal") or not _panel_has("到期失救 8 人") \
 				or _panel_has("最迟第 4 日救回") or not await _press("last-trip-rescue") \
 				or app.command_buttons.has(rescue) or not _panel_has("第 4 日到期，人员已永久损失"):
 			failure = "The archived defeat still presented expired people as rescue targets"

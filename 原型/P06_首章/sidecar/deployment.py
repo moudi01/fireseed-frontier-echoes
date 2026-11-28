@@ -105,6 +105,9 @@ class DeploymentGame(Game):
                     '需要在接敌部署时调整阵位。')
             board_id = self.manifest_region['encounters'][state['site']]['board_id']
         member = next((row for row in state['party'] if row['instance_id'] == args[0]), None)
+        joining = member is None and state['phase'] == 'TOWN' and len(args) == 4
+        if joining:
+            member = next((row for row in state['home_roster'] if row['instance_id'] == args[0]), None)
         require(self._available(member), '这名队员当前无法上阵。')
         position = [int(args[1]), int(args[2])]
         occupants = [row for row in state['party'] if row is not member and row['deployed'] and row['position'] == position]
@@ -122,6 +125,9 @@ class DeploymentGame(Game):
                                 for row in state['party']), '原阵位无法交换。')
             other = occupants[0]
             super().dispatch('place', [other['instance_id'], *map(str, origin), str(other['facing'])])
+        # Keep joining the expedition and occupying its board cell in the same save operation.
+        if joining:
+            super().dispatch('squad', [args[0], 'on'])
         super().dispatch('place', args[:4])
         if not member['deployed']:
             super().dispatch('deploy', [args[0], 'on'])

@@ -64,6 +64,8 @@ var _input_available := true
 var _formation_popup := false
 var _compact_popup := false
 var _tasks_popup := false
+var _confirmation_popup := false
+var _has_unread_journal := false
 var _tutorial_active := false
 
 
@@ -146,6 +148,12 @@ func compose(serif: Font, sans: Font = null) -> void:
 	_materials = _label(_header, "", MUTED, true)
 	_materials.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_add_action("opening-replay", "回看")
+	_add_action("journal", "日志")
+	var journal: Button = buttons["journal"]
+	journal.draw.connect(func() -> void:
+		if _has_unread_journal:
+			journal.draw_circle(Vector2(journal.size.x - 9.0 * _unit, 9.0 * _unit), 3.0 * _unit, Color("e69a64"), true, -1.0, true)
+	)
 	_add_action("settings", "设置")
 	_add_action("return-menu", "菜单")
 	var order: Array = buttons.values()
@@ -166,7 +174,7 @@ func compose(serif: Font, sans: Font = null) -> void:
 
 
 func present(day: int, goal: String, resources: String, materials: String, speaker: String,
-		guide: String, large: bool, reduced: bool, input_available: bool) -> void:
+		guide: String, large: bool, reduced: bool, input_available: bool, has_unread_journal := false) -> void:
 	_date.text = "暮汀 · 第 %d 日" % day
 	_goal.text = goal.trim_prefix("当前") if goal.begins_with("当前目标") else goal
 	if not _goal.text.is_empty() and not _goal.text.begins_with("目标"):
@@ -181,6 +189,9 @@ func present(day: int, goal: String, resources: String, materials: String, speak
 		_guide.text = guide
 	_large = large
 	_input_available = input_available
+	if _has_unread_journal != has_unread_journal:
+		_has_unread_journal = has_unread_journal
+		buttons["journal"].queue_redraw()
 	if _reduced != reduced:
 		_reduced = reduced
 		_apply_drawer(_drawer_amount)
@@ -190,13 +201,15 @@ func present(day: int, goal: String, resources: String, materials: String, speak
 	_layout()
 
 
-func set_popup_mode(formation: bool, compact: bool, tasks := false) -> void:
+func set_popup_mode(formation: bool, compact: bool, tasks := false, confirming := false) -> void:
 	compact = compact and not formation and not tasks
-	if _formation_popup == formation and _compact_popup == compact and _tasks_popup == tasks:
+	if _formation_popup == formation and _compact_popup == compact and _tasks_popup == tasks \
+			and _confirmation_popup == confirming:
 		return
 	_formation_popup = formation
 	_compact_popup = compact
 	_tasks_popup = tasks
+	_confirmation_popup = confirming
 	_layout()
 
 
@@ -250,7 +263,7 @@ func _set_drawer_input(active: bool) -> void:
 
 func _refresh_actions() -> void:
 	var menu_available := _input_available and not _tutorial_active
-	for key: String in ["opening-replay", "settings", "return-menu"]:
+	for key: String in ["opening-replay", "journal", "settings", "return-menu"]:
 		var button: Button = buttons[key]
 		button.visible = _input_available
 		button.disabled = not menu_available
@@ -356,7 +369,7 @@ func _layout_header() -> void:
 		_place(_resources, Rect2(resource_start, 13.0 * _unit, center_width, 34.0 * _unit))
 
 	var cursor := size.x - 26.0 * _unit
-	for key in ["return-menu", "settings", "opening-replay"]:
+	for key in ["return-menu", "settings", "journal", "opening-replay"]:
 		var button: Button = buttons[key]
 		var px := maxi(12, roundi((23.0 if _large else 20.0) * _unit))
 		button.add_theme_font_size_override("font_size", px)
@@ -392,7 +405,9 @@ func _layout_guide() -> void:
 
 func _layout_drawer() -> void:
 	var ratio := Vector2(0.74, 0.76)
-	if _formation_popup:
+	if _confirmation_popup:
+		ratio = Vector2(0.47, 0.37) if _large else Vector2(0.42, 0.30)
+	elif _formation_popup:
 		ratio = Vector2(0.455 if _large else 0.405, 0.80)
 	elif _tasks_popup:
 		ratio = Vector2(0.60 if _large else 0.54, 0.68 if _large else 0.62)
