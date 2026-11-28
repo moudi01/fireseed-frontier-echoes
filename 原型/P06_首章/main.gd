@@ -24,6 +24,7 @@ const MemoryPauseCard = preload("res://memory_pause_card.gd")
 const OpeningArt = preload("res://opening_art.gd")
 const OpeningDialogue := preload("res://opening_dialogue.gd")
 const SceneTransition := preload("res://scene_transition.gd")
+const TownPresentation := preload("res://town_presentation.gd")
 const SearchChart = preload("res://search_chart.gd")
 const CombatTile = preload("res://combat_tile.gd")
 const CombatLog = preload("res://combat_log.gd")
@@ -79,6 +80,16 @@ var warning_footer: ScrollContainer
 var _warning_plate: PanelContainer
 var _frame: PanelContainer
 var _side_panel: PanelContainer
+var _town_ui: TownPresentation
+var _town_full_bleed := false
+var _town_drawer_open := false
+var _town_last_building := "muster"
+var _town_restore_aspect := Window.CONTENT_SCALE_ASPECT_KEEP
+var _town_panel_style: StyleBoxFlat
+var _frame_stack: VBoxContainer
+var _map_column: VBoxContainer
+var _body: HBoxContainer
+var _side_stack: VBoxContainer
 var _field_style := false
 var _field_frame: StyleBoxFlat
 var _field_panel: StyleBoxFlat
@@ -434,6 +445,7 @@ func _build() -> void:
 	_frame.add_theme_stylebox_override("panel", _standard_frame)
 	add_child(_frame)
 	var stack := VBoxContainer.new()
+	_frame_stack = stack
 	stack.add_theme_constant_override("separation", 12)
 	_frame.add_child(stack)
 
@@ -464,10 +476,12 @@ func _build() -> void:
 	save_info.custom_minimum_size.x = 168
 
 	var body := HBoxContainer.new()
+	_body = body
 	body.size_flags_vertical = SIZE_EXPAND_FILL
 	body.add_theme_constant_override("separation", 15)
 	stack.add_child(body)
 	var map_column := VBoxContainer.new()
+	_map_column = map_column
 	map_column.size_flags_horizontal = SIZE_EXPAND_FILL
 	map_column.add_theme_constant_override("separation", 4)
 	body.add_child(map_column)
@@ -486,6 +500,7 @@ func _build() -> void:
 	board.route_site_selected.connect(_route_site)
 	board.overlook_requested.connect(func() -> void: _activate_board_action("overlook-inspect"))
 	board.town_shortcut_selected.connect(_activate_town_shortcut)
+	board.town_background_pressed.connect(_close_town_drawer)
 	board.deployment_target = _deployment_target
 	map_column.add_child(board)
 	_search_chart = SearchChart.new()
@@ -536,6 +551,7 @@ func _build() -> void:
 	_side_panel.add_theme_stylebox_override("panel", _standard_panel)
 	body.add_child(_side_panel)
 	var side_stack := VBoxContainer.new()
+	_side_stack = side_stack
 	side_stack.add_theme_constant_override("separation", 10)
 	_side_panel.add_child(side_stack)
 	_town_navigation = GridContainer.new()
@@ -644,7 +660,9 @@ func _new_button(text: String, key: String, fn: Callable, enabled: bool, control
 	entry.disabled = not enabled
 	entry.focus_mode = Control.FOCUS_ALL
 	if _field_style or actions == _combat_actions:
-		entry.theme_type_variation = "FieldPrimary" if key in ["fight", "combat-playback"] else "FieldButton"
+		var primary := key in ["fight", "combat-playback", "quest commission CONFIRM", "tutorial recommend CONFIRM"] \
+			or (_town_full_bleed and key.begins_with("tutorial start"))
+		entry.theme_type_variation = "FieldPrimary" if primary else "FieldButton"
 		if entry.theme_type_variation == &"FieldPrimary":
 			entry.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	entry.focus_entered.connect(func() -> void: focus_key = key)
@@ -743,6 +761,7 @@ func _refresh(row: Dictionary) -> void:
 		books_open = false
 		_previewed_book = {}
 	if phase != "TOWN":
+		_town_drawer_open = false
 		_ordinary_route_profile = ""
 		_last_trip_open = false
 	if phase != "EXPLORE":
@@ -776,6 +795,8 @@ func _refresh(row: Dictionary) -> void:
 		_battle_log_open = false
 		board.focus_battle_actor("")
 	if phase == "TOWN":
+		if view.get("commissioned", false) and (initial_snapshot or previous_phase != "TOWN"):
+			_town_drawer_open = true
 		var seal_pending: bool = view.get("finale", {}).get("agla", {}).get("seal_pending", false)
 		if seal_pending and not was_seal_pending:
 			town_tab = "finale"
@@ -819,6 +840,7 @@ func _refresh(row: Dictionary) -> void:
 		notice.text = ChapterCopy.text("UI.S01.HUD.RESUME_OK") if int(row.state_version) > 0 else ""
 	if not was_commissioned and row.get("status") == "COMMITTED" and not view.get("commission_receipt", {}).is_empty():
 		notice.text = "委任已接受。" + _commission_grant_text(view.commission_receipt)
+		town_tab = "roster"
 		focus_key = "tutorial recommend CONFIRM"
 	if phase == "TOWN" and not previous_whistle.is_empty() and row.get("status") == "COMMITTED":
 		var next: String = view.get("whistle", {}).get("stage", "")
@@ -1224,6 +1246,8 @@ func _show_player_menu_after_session() -> void:
 	opened = false
 	captions_open = false
 	_hide_opening()
+	_mount_town(false)
+	_town_drawer_open = false
 	_dismiss_settings(true)
 	confirmation = {}
 	_main_menu = true
@@ -1321,6 +1345,7 @@ func _render() -> void:
 		_opening_intro_active = false
 	var opening_lines: Array = view.get("opening_lines", [])
 	if not client.blocked and (not opened or captions_open) and not opening_lines.is_empty():
+		_mount_town(false)
 		_render_opening(opening_lines)
 		return
 	_hide_opening()
@@ -1335,10 +1360,13 @@ func _render() -> void:
 		and confirmation.is_empty() and phase == "BATTLE" and snapshot is Dictionary \
 		and view.get("battle_memory", {}).is_empty()
 	var field: bool = opened and (phase == "BATTLE" or view.get("route", {}).get("contact_pending", false))
-	_apply_field_style(field)
+	_mount_town(opened and phase == "TOWN" and not client.blocked and not reading_first_expedition)
+	_apply_field_style(field or _town_full_bleed)
+	if _town_full_bleed:
+		_side_panel.add_theme_stylebox_override("panel", _town_panel_style)
 	var large_recommendation: bool = show_confirmation and settings["大字"] \
 		and confirmation.get("command") == "tutorial" and confirmation.get("args") == ["recommend", "CONFIRM"]
-	_side_panel.custom_minimum_size.x = 400.0 if large_recommendation else (350.0 if field else 365.0)
+	_side_panel.custom_minimum_size.x = 0.0 if _town_full_bleed else (400.0 if large_recommendation else (350.0 if field else 365.0))
 	for control in _contact_controls.get_children():
 		_contact_controls.remove_child(control)
 		control.queue_free()
@@ -1390,6 +1418,7 @@ func _render() -> void:
 	board.impacts = _live_impacts if settings["战斗数字"] and not settings_open and not captions_open and confirmation.is_empty() else {}
 	board.impact_font_size = 19 if settings["大字"] else 15
 	var board_started := Time.get_ticks_usec() if profile_panels else 0
+	board.set_town_presentation(_town_full_bleed, _field_title_font, settings["大字"])
 	board.update_board(model if opened else {}, selected_id, save_version, settings["低动态"], settings_open,
 		_show_deployment())
 	_search_chart.present(view.get("rescue", {}) if opened and phase == "MISSING_SEARCH" else {}, settings["大字"],
@@ -1484,13 +1513,13 @@ func _render() -> void:
 		if opened and not captions_open:
 			if phase in ["FINISHED", "FIN_C"] and view.get("complete", false):
 				_button("回查首次远征", "first-expedition", _toggle_first_expedition)
-			if not view.get("opening_lines", []).is_empty():
+			if not _town_full_bleed and not view.get("opening_lines", []).is_empty():
 				_button("回看开场字幕", "opening-replay", _replay_opening)
 	if not show_combat and not show_confirmation:
 		if _contact_controls.get_child_count() > 0:
 			var settings_button := _button("设置", "settings", _show_settings, true, _contact_controls)
 			settings_button.autowrap_mode = TextServer.AUTOWRAP_OFF
-		else:
+		elif not _town_full_bleed:
 			if not settings_open and not client.blocked:
 				_button("设置", "settings", _show_settings)
 			if not settings_open:
@@ -1513,8 +1542,20 @@ func _render() -> void:
 	notice.visible = not reading_records and not client.save_version_incompatible \
 		and (not field or not notice.text.is_empty())
 	_subtitle_row.visible = not reading_records and (subtitles.visible or _receipt_plate.visible or dialogue_next.visible)
+	_render_town_shortcuts()
+	if _town_full_bleed:
+		_present_town()
 	if settings_open:
 		_present_settings(field and not opening_lines.is_empty())
+	elif _town_full_bleed and not _town_drawer_open:
+		if command_buttons.has(focus_key) and not command_buttons[focus_key].disabled \
+				and not _side_panel.is_ancestor_of(command_buttons[focus_key]):
+			_grab_visible_focus.call_deferred(command_buttons[focus_key])
+		else:
+			var target := _town_guide_target()
+			var guide_button: Button = board._town_buttons.get(_town_last_building if target.is_empty() else target)
+			if guide_button != null:
+				_grab_visible_focus.call_deferred(guide_button)
 	elif command_buttons.has(focus_key) and not command_buttons[focus_key].disabled:
 		if command_buttons[focus_key].visible:
 			_grab_visible_focus.call_deferred(command_buttons[focus_key])
@@ -1525,7 +1566,6 @@ func _render() -> void:
 			if not control.disabled and control.visible:
 				_grab_visible_focus.call_deferred(control)
 				break
-	_render_town_shortcuts()
 	_resume_visible_presentation()
 	if profile_panels:
 		panel_timings.append({"version": int(client.frame.get("state_version", -1)),
@@ -1585,28 +1625,148 @@ func _render_resources(visible_on_screen: bool) -> void:
 
 func _render_town_shortcuts() -> void:
 	var entries := {}
-	if opened and view.get("phase") == "TOWN" and not captions_open and not settings_open \
-			and confirmation.is_empty() and not client.busy and not client.blocked:
+	if _town_full_bleed and not settings_open and confirmation.is_empty() and not client.busy \
+			and not chapter_history_open and not books_open and view.get("town_memory", {}).is_empty():
+		var commissioned: bool = view.get("commissioned", false)
 		var complete: bool = view.get("complete", false)
-		var candidates := {
-			"muster": ["town-roster" if complete else "tutorial recommend CONFIRM", "队伍整备" if complete else "建议部署"],
-			"store": ["town-expedition", "远征与补给"],
-			"departure-gate": ["depart CONFIRM" if complete else " ".join(["tutorial"] + _tutorial_departure_args()), "出发"],
+		var guide := "" if _town_drawer_open else _town_guide_target()
+		var locked := "" if commissioned else "请先在委任处登记"
+		entries = {
+			"commission": {"key": "commission", "label": "旧档案" if complete else "暮汀委任", "guide": guide == "commission"},
+			"muster": {"key": "muster", "label": "队伍整备", "locked": locked, "guide": guide == "muster"},
+			"store": {"key": "store", "label": "远征补给", "locked": locked, "guide": guide == "store"},
 		}
-		for id in candidates:
-			var choice: Array = candidates[id]
-			var button: Button = command_buttons.get(choice[0])
-			if button != null and (not button.disabled or id == "departure-gate"):
-				entries[id] = {"key": choice[0], "label": choice[1], "description": button.text, "disabled": button.disabled}
+		if commissioned:
+			var unavailable := not _town_tutorial_ready() or int(view.supply) < 1
+			if complete:
+				unavailable = int(view.supply) < int(view.get("departure_cost", 1))
+			entries["departure-gate"] = {"key": "departure-gate", "label": "北门出发",
+				"disabled": unavailable, "guide": guide == "departure-gate"}
 	board.set_town_shortcuts(entries)
 
 
 func _activate_town_shortcut(key: String) -> void:
-	var button: Button = command_buttons.get(key)
-	if button == null or button.disabled or client.busy or client.blocked:
+	if not _town_full_bleed or client.busy or client.blocked or settings_open or not confirmation.is_empty():
 		return
-	button.grab_focus()
-	button.pressed.emit()
+	_town_last_building = key
+	var commissioned: bool = view.get("commissioned", false)
+	var complete: bool = view.get("complete", false)
+	if not commissioned and key != "commission":
+		return
+	_town_drawer_open = true
+	match key:
+		"commission":
+			_town_tab("chapter" if complete else "commission")
+			if not commissioned:
+				_focus_town_action("quest commission CONFIRM")
+		"muster":
+			_town_tab("roster")
+			if not complete and not _town_tutorial_ready():
+				_focus_town_action("tutorial recommend CONFIRM")
+		"store":
+			var can_expedition: bool = not view.get("ordinary_routes", []).is_empty() \
+				or view.get("chapter", {}).get("archived", false)
+			_town_tab("expedition" if can_expedition else "supplies")
+		"departure-gate":
+			var route := "expedition" if complete else "roster"
+			_town_tab(route)
+			var command := "depart CONFIRM" if complete else " ".join(["tutorial"] + _tutorial_departure_args())
+			_activate_board_action(command)
+
+
+func _focus_town_action(key: String) -> void:
+	var button: Button = command_buttons.get(key)
+	if button != null:
+		_grab_visible_focus.call_deferred(button)
+
+
+func _town_tutorial_ready() -> bool:
+	return view.get("preparation", {}).get("deployment_error", "").is_empty() \
+		and view.get("party", []).any(func(member: Dictionary) -> bool:
+			return member.deployed and member.deployable)
+
+
+func _town_guide_target() -> String:
+	if not view.get("commissioned", false):
+		return "commission"
+	if view.get("complete", false):
+		return ""
+	if not _town_tutorial_ready():
+		return "muster"
+	return "store" if int(view.get("supply", 0)) < 1 else "departure-gate"
+
+
+func _close_town_drawer() -> void:
+	if not _town_full_bleed or not _town_drawer_open or settings_open or client.busy \
+			or not confirmation.is_empty() or not view.get("town_memory", {}).is_empty():
+		return
+	_town_drawer_open = false
+	focus_key = ""
+	_render()
+
+
+func _mount_town(active: bool) -> void:
+	if active == _town_full_bleed:
+		return
+	_town_full_bleed = active
+	var window := get_window()
+	if active:
+		if _town_ui == null:
+			_town_ui = TownPresentation.new()
+			add_child(_town_ui)
+			_town_ui.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+			_town_ui.compose(_field_title_font)
+			_town_ui.action_requested.connect(_town_hud_action)
+			_town_panel_style = _box("00000000", "00000000", 0, 12)
+		_town_restore_aspect = window.content_scale_aspect
+		window.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+		board.reparent(_town_ui.world, false)
+		board.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+		_side_panel.reparent(_town_ui.drawer, false)
+		_side_panel.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+		_subtitle_row.reparent(_side_stack, false)
+		notice.reparent(_side_stack, false)
+		_frame.hide()
+		_town_ui.show()
+		_town_ui.set_drawer(_town_drawer_open, true)
+	else:
+		_town_ui.reset()
+		_town_ui.hide()
+		board.reparent(_map_column, false)
+		_map_column.move_child(board, 0)
+		_side_panel.reparent(_body, false)
+		_side_panel.add_theme_stylebox_override("panel", _field_panel if _field_style else _standard_panel)
+		_subtitle_row.reparent(_frame_stack, false)
+		notice.reparent(_frame_stack, false)
+		window.content_scale_aspect = _town_restore_aspect
+		_frame.show()
+
+
+func _present_town() -> void:
+	var resources: Dictionary = view.get("resources", {})
+	var purse := "铜币 %d    结晶 %d    补给 %d" % [
+		int(resources.get("copper", 0)), int(resources.get("crystal", 0)), int(view.get("supply", 0))]
+	var goal := _chapter_goal.text.trim_prefix("当前目标：")
+	var guide := ""
+	match _town_guide_target():
+		"commission": guide = "先到左侧的委任处登记吧。城墙可以晚修一截，回来的路不能再少一条。"
+		"muster": guide = "到队伍整备处确认人手和站位。拿不准，就先看看建议部署。"
+		"store": guide = "这一趟要带一份补给。先到远征补给处备好再走。"
+		"departure-gate": guide = "人和补给都齐了。从北门出发，去灰栎边道。"
+	var available: bool = not settings_open and not client.busy and confirmation.is_empty()
+	_town_ui.present(int(view.get("day", 0)), goal, purse, _material_totals.text,
+		"沈砚" if not guide.is_empty() else "", guide, settings["大字"], settings["低动态"], available)
+	_town_ui.set_drawer(_town_drawer_open)
+	notice.visible = notice.visible and not notice.text.is_empty()
+	if available:
+		command_buttons.merge(_town_ui.buttons, true)
+
+
+func _town_hud_action(key: String) -> void:
+	match key:
+		"opening-replay": _replay_opening()
+		"settings": _show_settings()
+		"return-menu": _return_to_menu()
 
 
 func _reconnect_runtime() -> void:
@@ -1840,16 +2000,17 @@ func _on_opening_cut_pose(pose: Dictionary, finished: bool) -> void:
 
 func _build_town_tabs() -> void:
 	theme.set_type_variation("TownTab", "Button")
-	theme.set_stylebox("normal", "TownTab", _box("23373a", "46615e", 3, 6))
-	theme.set_stylebox("hover", "TownTab", _box("324c4b", "81a99c", 3, 6))
-	theme.set_stylebox("pressed", "TownTab", _box("51462e", "d5a358", 3, 6))
-	theme.set_stylebox("disabled", "TownTab", _box("51462e", "d5a358", 3, 6))
+	theme.set_stylebox("normal", "TownTab", _box("221a14ed", "69563dbb", 2, 6))
+	theme.set_stylebox("hover", "TownTab", _box("3e2d20", "be9565", 2, 6))
+	theme.set_stylebox("pressed", "TownTab", _box("533629", "c68b5d", 2, 6))
+	theme.set_stylebox("disabled", "TownTab", _box("493024", "a5704d", 2, 6))
 	theme.set_color("font_disabled_color", "TownTab", GOLD)
 	var tabs := {
 		"chapter": ["旧档案", "旧档案"],
 		"roster": ["队伍", "队伍与装备"],
 		"skills": ["技能书", "技能书"],
 		"expedition": ["远征", "远征与补给"],
+		"supplies": ["补给", "护运补给"],
 		"construction": ["施工", "城镇施工"],
 		"items": ["道具", "随身道具"],
 		"research": ["遗迹研究", "遗迹研究"],
@@ -1910,9 +2071,23 @@ func _town_actions() -> void:
 	if not complete and town_tab == "chapter":
 		town_tab = "roster"
 	_show_town_tabs({"chapter": complete, "roster": true, "skills": has_books,
-		"expedition": can_expedition, "construction": true, "items": true,
+		"expedition": can_expedition, "supplies": not can_expedition, "construction": true, "items": true,
 		"research": not research.is_empty(), "finale": not finale.is_empty(),
 		"logistics": not logistics.is_empty(), "rescue": has_records})
+	if town_tab == "commission":
+		_label(actions, "暮汀委任", GOLD, 24)
+		_label(actions, "灰栎边道侦路委任已登记。", INK, 17)
+		var receipt: Dictionary = view.get("commission_receipt", {})
+		if not receipt.is_empty():
+			_label(actions, _commission_grant_text(receipt), MUTED, 16)
+		_button("前往队伍整备", "commission-muster", _town_tab.bind("roster"))
+		return
+	if town_tab == "supplies" and not can_expedition:
+		_label(actions, "远征补给", GOLD, 24)
+		_label(actions, "仓库补给 %d · 铜币 %d" % [int(view.supply), int(view.resources.copper)], INK, 17)
+		_label(actions, "首趟侦路需要 1 份补给，出发时从仓库扣除。", MUTED, 16)
+		_buy_supply()
+		return
 	if town_tab == "rescue" and has_records:
 		_rescue_office()
 		return
@@ -5099,6 +5274,8 @@ func _show_deployment() -> bool:
 	if view.get("phase") == "FINAL_REGROUP":
 		return true
 	if view.get("phase") == "TOWN":
+		if _town_full_bleed and (not _town_drawer_open or town_tab != "roster"):
+			return false
 		return view.get("commissioned", false) and not _last_trip_open \
 			and town_tab not in ["skills", "construction", "logistics", "items"] \
 			and (not view.get("complete", false) or town_tab == "roster") \
@@ -5210,7 +5387,7 @@ func _open_town(ask_about_old_company: bool = false) -> void:
 		focus_key = "opening-replay"
 	elif not view.get("commissioned", false):
 		_asked_about_old_company = ask_about_old_company
-		focus_key = "quest commission CONFIRM"
+		focus_key = ""
 	captions_open = false
 	_render()
 
@@ -5450,6 +5627,11 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		_toggle_overlook()
 	elif chapter_history_open and not captions_open and not client.blocked:
 		_toggle_chapter_history()
+	elif _town_full_bleed:
+		if _town_drawer_open:
+			_close_town_drawer()
+		else:
+			_show_settings()
 	else:
 		return
 	get_viewport().set_input_as_handled()

@@ -359,7 +359,7 @@ func _opening() -> bool:
 	if int(app.client.frame["state_version"]) != opening_version:
 		failure = "Opening navigation changed the authority state"
 		return false
-	if not await _commands(["quest commission CONFIRM", "tutorial recommend CONFIRM"]):
+	if not await _open_town_commission() or not await _commands(["quest commission CONFIRM", "tutorial recommend CONFIRM"]):
 		return false
 	if spear_count > 0:
 		if measure != null:
@@ -688,7 +688,7 @@ func _check_commission_receipt() -> void:
 			return
 	if app._opening_art.visible or app.client.frame != original or app.board.reserve_zone.visible \
 			or app.board.deployment_open or app.dialogue_next.visible or not app.subtitles.text.is_empty() \
-			or not await _wait_focus("quest commission CONFIRM"):
+			or not app._town_full_bleed or app._town_drawer_open:
 		failure = "Entering town changed the campaign or left obsolete opening or deployment controls"
 		return
 	if "--verify-opening-plates" in OS.get_cmdline_user_args():
@@ -709,6 +709,8 @@ func _check_commission_receipt() -> void:
 	await _capture("town-commission")
 	if "--opening-skip-only" in OS.get_cmdline_user_args():
 		side_checks["opening_skip_read_only"] = true
+		return
+	if not await _open_town_commission():
 		return
 	var key := "quest commission CONFIRM"
 	if not await _press(key, false) or not _panel_has("3名盾兵、3名近战兵和2名弓兵") \
@@ -757,7 +759,7 @@ func _check_early_whistle(reopening: bool) -> void:
 		if app.command_buttons.has("whistle-section") or not app.view.whistle.is_empty():
 			failure = "Whistle work was offered before the commission"
 			return
-		if not await _command("quest commission CONFIRM"):
+		if not await _open_town_commission() or not await _command("quest commission CONFIRM"):
 			return
 	var before: int = app.client.frame.state_version
 	if not await _press("whistle-section"):
@@ -3614,6 +3616,27 @@ func _click_town_shortcut(id: String) -> bool:
 	return true
 
 
+func _open_town_commission() -> bool:
+	if mouse:
+		if not await _click_town_shortcut("commission"):
+			return false
+	else:
+		var commission: Button = app.board._town_buttons["commission"]
+		for index in range(app.board._town_buttons.size() + 4):
+			if commission.has_focus():
+				break
+			_key(KEY_TAB, true)
+			_key(KEY_TAB, false)
+			await get_tree().process_frame
+		_key(KEY_ENTER, true)
+		_key(KEY_ENTER, false)
+		await get_tree().process_frame
+	if not app._town_drawer_open or not await _wait_focus("quest commission CONFIRM"):
+		failure = "Opening the commission building did not focus the registration action"
+		return false
+	return true
+
+
 func _check_town_shortcuts() -> void:
 	if app.view.get("phase") != "TOWN" or not app.view.get("chapter", {}).get("archived", false):
 		failure = "Town shortcuts require the archived chapter"
@@ -3628,6 +3651,8 @@ func _check_town_shortcuts() -> void:
 		failure = "The store shortcut did not open the supply and expedition panel"
 		return
 	await _capture("town-departure-entry")
+	_click_board(Vector2(app.board.size.x * 0.10, app.board.size.y * 0.67))
+	await get_tree().process_frame
 	if not await _click_town_shortcut("departure-gate") or app.confirmation.get("command") != "depart" \
 			or not _panel_has("消耗 %d 份仓库补给" % int(app.view.departure_cost)):
 		failure = "The departure shortcut did not open the existing supply confirmation"
@@ -3639,6 +3664,8 @@ func _check_town_shortcuts() -> void:
 	if not await _press("cancel") or int(app.view.supply) != supply or int(app.client.frame.state_version) != version:
 		failure = "Cancel at the town gate changed supply or the save"
 		return
+	_click_board(Vector2(app.board.size.x * 0.10, app.board.size.y * 0.67))
+	await get_tree().process_frame
 	var cost: int = app.view.departure_cost
 	if not await _click_town_shortcut("departure-gate") or not await _press("confirm"):
 		return
@@ -5639,7 +5666,7 @@ func _accessibility() -> void:
 
 func _prepare_return_state() -> void:
 	if "--return-no-history" in OS.get_cmdline_user_args():
-		if await _press("opening"):
+		if await _press("opening") and await _open_town_commission():
 			await _command("quest commission CONFIRM")
 		return
 	if not await _opening():

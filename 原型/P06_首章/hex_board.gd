@@ -11,9 +11,12 @@ signal overlook_requested()
 
 const OVERLOOK_INSPECTION := "overlook-inspection"
 signal town_shortcut_selected(key: String)
+signal town_background_pressed
 
 const ShieldStage = preload("res://shield_stage.gd")
 const TownGround = preload("res://town_ground.gd")
+const TownMark := preload("res://town_mark.gd")
+const TownGlow := preload("res://town_landmark_glow.gdshader")
 const OverlookGround = preload("res://overlook_ground.gd")
 const WetlandBoard = preload("res://wetland_board.gd")
 const MirrorCourt = preload("res://mirror_court_board.gd")
@@ -127,6 +130,10 @@ var _town_yard := false
 var _town_landmarks: Dictionary = {}
 var _town_shortcuts: Dictionary = {}
 var _town_buttons: Dictionary = {}
+var _town_full_bleed := false
+var _town_large := false
+var _town_mark_font: Font
+var _town_glow: TextureRect
 var _last_battle_map: Dictionary = {}
 var _last_live_battle := ""
 var _terminal_version := -1
@@ -153,7 +160,7 @@ const HEX_VERTICES := [Vector2i(0, 2), Vector2i(-1, 1), Vector2i(-1, -1),
 	Vector2i(0, -2), Vector2i(1, -1), Vector2i(1, 1)]
 const HEX_NEIGHBORS := [Vector2i(-1, 1), Vector2i(-1, 0), Vector2i(0, -1),
 	Vector2i(1, -1), Vector2i(1, 0), Vector2i(0, 1)]
-const TOWN_SHORTCUT_HEIGHTS := {"muster": 2.0, "store": 1.72, "departure-gate": 1.92}
+const TOWN_SHORTCUT_HEIGHTS := {"commission": 2.0, "muster": 1.72, "store": 1.72, "departure-gate": 1.92}
 const GRAY_OAK_LANDMARKS := {
 	"B_SUPPORT": "SM_RG01_SupportLedger.glb",
 	"C": "SM_RG01_RestBench.glb",
@@ -231,6 +238,7 @@ func _ready() -> void:
 	_terrain.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_terrain.show_behind_parent = true
 	add_child(_terrain)
+	_terrain.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_terrain.draw.connect(_draw_terrain)
 	_units = Control.new()
 	_units.name = "UnitMarkers"
@@ -251,11 +259,12 @@ func _ready() -> void:
 	_overlay.draw.connect(_draw_overlay)
 	_build_reserve_zone()
 	for id: String in TOWN_SHORTCUT_HEIGHTS:
-		var button := Button.new()
-		button.focus_mode = Control.FOCUS_NONE
-		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-		_style_town_button(button)
+		var button := TownMark.new()
 		button.pressed.connect(_select_town_shortcut.bind(id))
+		button.mouse_entered.connect(_update_town_glow)
+		button.mouse_exited.connect(_update_town_glow)
+		button.focus_entered.connect(_update_town_glow)
+		button.focus_exited.connect(_update_town_glow)
 		button.hide()
 		_town_buttons[id] = button
 		add_child(button)
@@ -279,6 +288,9 @@ func _refresh_geometry() -> void:
 
 func _refresh() -> void:
 	_geometry_refresh_pending = false
+	if not is_inside_tree() or stage == null or not stage.is_inside_tree() \
+			or (stage.camera != null and not stage.camera.is_inside_tree()):
+		return
 	if stage.window_hidden:
 		_restore_pose = true
 		return
@@ -398,6 +410,7 @@ func _refresh() -> void:
 	if not contact_enemy_id.is_empty():
 		stage.inspect_contact_enemy(contact_enemy_id)
 	reserve_zone.visible = _show_deployment
+	reserve_zone.position = Vector2(size.x * 0.067, size.y - 112.0) if _town_yard and _town_full_bleed else Vector2(30, 24)
 	if _show_deployment:
 		var spent := 0
 		var reserves := 0
@@ -513,13 +526,16 @@ func _layout() -> void:
 	if _sideways:
 		var available_width := size.x - 16.0
 		var top_y := size.y * (0.36 if _town_yard else 0.13)
+		if _town_yard and _town_full_bleed and _show_deployment:
+			top_y = size.y * 0.53
 		var bot_pad := 58.0 if _show_deployment else 10.0
 		var bot_y := maxf(top_y + 40.0, size.y - bot_pad)
 		var sin_pitch := sin(ShieldStage.SIDE_PITCH)
 		_scale = maxf(1.0, minf(60.0, minf(available_width / (span.x + 1.73205), (bot_y - top_y) / (span.y + 2.0 * sin_pitch))))
 		var board_h := (span.y + 2.0 * sin_pitch) * _scale
 		var free_y := 0.0 if _town_yard else maxf(0.0, (bot_y - top_y) - board_h)
-		middle = Vector2(size.x * 0.5, (top_y + bot_y) * 0.5 + free_y * 0.25)
+		var center_x := 0.42 if _town_yard and _town_full_bleed and _show_deployment else 0.5
+		middle = Vector2(size.x * center_x, (top_y + bot_y) * 0.5 + free_y * 0.25)
 	else:
 		var available_width := size.x - _overlook_width - (108.0 if at_overlook else 130.0)
 		_scale = maxf(1.0, minf(37.0, minf(available_width / (span.x + 3), (size.y - 126) / (span.y + 3))))
@@ -544,6 +560,15 @@ func _town_scenery() -> Dictionary:
 	if coordinate_map.is_empty():
 		return {}
 	var prop_scale := minf(0.87, minf(size.x / 930.0, size.y / 670.0)) * (ShieldStage.MAP_UNIT_SCALE / ShieldStage.SIDE_UNIT_SCALE)
+	if _town_full_bleed:
+		# Keep the facilities at the same screen scale when the grid settles below them.
+		prop_scale *= minf(60.0, size.y / 12.0) / _scale
+		return {
+			"commission": _field_prop("town-muster", size * Vector2(0.194, 0.55), 0.22, prop_scale * 1.12),
+			"muster": _field_prop("town-store", size * Vector2(0.365, 0.505), 0.10, prop_scale),
+			"store": _field_prop("town-store", size * Vector2(0.540, 0.515), -0.18, prop_scale),
+			"departure-gate": _field_prop("town-gate", size * Vector2(0.80, 0.46), -0.22, prop_scale * 0.90),
+		}
 	if _field_art != null:
 		var frame := _field_art_rect()
 		return {
@@ -562,8 +587,17 @@ func _town_scenery() -> Dictionary:
 	}
 
 
+func set_town_presentation(active: bool, title_font: Font, large: bool) -> void:
+	if active != _town_full_bleed:
+		_layout_size = Vector2(-1, -1)
+		_terrain_state.clear()
+	_town_full_bleed = active
+	_town_mark_font = title_font
+	_town_large = large
+
+
 func set_town_shortcuts(shortcuts: Dictionary) -> void:
-	if shortcuts == _town_shortcuts:
+	if shortcuts == _town_shortcuts and shortcuts.is_empty():
 		return
 	_town_shortcuts = shortcuts
 	_position_town_shortcuts()
@@ -571,58 +605,65 @@ func set_town_shortcuts(shortcuts: Dictionary) -> void:
 
 func _position_town_shortcuts() -> void:
 	for id in _town_buttons:
-		var button: Button = _town_buttons[id]
+		var button: TownMark = _town_buttons[id]
 		var entry: Dictionary = _town_shortcuts.get(id, {})
 		var landmark: Dictionary = _town_landmarks.get(id, {})
 		button.visible = _town_yard and not entry.is_empty() and not landmark.is_empty()
 		if not button.visible:
 			continue
-		button.text = entry.label
-		button.tooltip_text = entry.description
-		button.disabled = entry.disabled
-		button.size = button.get_combined_minimum_size().max(Vector2(108, 34))
+		button.present(entry, _town_mark_font if _town_mark_font != null else font, _town_large, _motion_reduced)
 		var anchor: Vector2 = landmark.pixel
-		var height: float = TOWN_SHORTCUT_HEIGHTS[id] * landmark.scale
-		anchor.y -= height * _scale * ShieldStage.unit_scale(_sideways) * cos(ShieldStage.SIDE_PITCH)
-		button.position = Vector2(clampf(anchor.x - button.size.x / 2.0, 16.0, size.x - button.size.x - 16.0),
-			maxf(18.0, anchor.y - button.size.y - 5.0))
+		var unit: float = landmark.scale * _scale * ShieldStage.unit_scale(_sideways)
+		var height: float = TOWN_SHORTCUT_HEIGHTS[id] * unit * cos(ShieldStage.SIDE_PITCH)
+		var plaque_gap := 31.0 if entry.get("guide", false) else 12.0
+		var head := anchor.y - height - unit * 0.78 - plaque_gap
+		var width := minf(size.x * 0.17, maxf(115.0, unit * 3.15))
+		button.size = Vector2(width, anchor.y - head + unit * 0.64)
+		button.position = Vector2(clampf(anchor.x - width / 2.0, 16.0, size.x - width - 16.0), maxf(18.0, head))
+	_update_town_glow()
 
 
 func _select_town_shortcut(id: String) -> void:
-	if _town_yard and _town_shortcuts.has(id):
+	if _town_yard and _town_shortcuts.has(id) and not _town_buttons[id].show_lock_hint():
 		town_shortcut_selected.emit(_town_shortcuts[id].key)
 
 
-func _style_town_button(button: Button) -> void:
-	var normal := _town_plaque_box(Color(0.145, 0.175, 0.16, 0.92), Color("b89a6c"))
-	var hover := _town_plaque_box(Color(0.21, 0.255, 0.225, 0.96), Color("f2d59c"))
-	var pressed := _town_plaque_box(Color(0.27, 0.24, 0.18, 0.98), Color("ffe4a8"))
-	var disabled := _town_plaque_box(Color(0.14, 0.15, 0.145, 0.72), Color("676256"))
-	button.add_theme_stylebox_override("normal", normal)
-	button.add_theme_stylebox_override("hover", hover)
-	button.add_theme_stylebox_override("pressed", pressed)
-	button.add_theme_stylebox_override("disabled", disabled)
-	button.add_theme_color_override("font_color", Color("f2e6cf"))
-	button.add_theme_color_override("font_hover_color", Color("fff4d8"))
-	button.add_theme_color_override("font_pressed_color", Color("fff4d8"))
-	button.add_theme_color_override("font_disabled_color", Color("968e7e"))
-
-
-static func _town_plaque_box(bg: Color, border: Color) -> StyleBoxFlat:
-	var box := StyleBoxFlat.new()
-	box.bg_color = bg
-	box.border_color = border
-	box.set_border_width_all(1)
-	box.border_width_bottom = 2
-	box.set_corner_radius_all(5)
-	box.content_margin_left = 10.0
-	box.content_margin_right = 10.0
-	box.content_margin_top = 5.0
-	box.content_margin_bottom = 5.0
-	box.shadow_color = Color(0.05, 0.04, 0.03, 0.45)
-	box.shadow_size = 3
-	box.shadow_offset = Vector2(0.0, 2.0)
-	return box
+func _update_town_glow() -> void:
+	if not _town_full_bleed or _town_shortcuts.is_empty() or stage.viewport_3d == null:
+		if _town_glow != null:
+			_town_glow.hide()
+		return
+	if _town_glow == null:
+		_town_glow = TextureRect.new()
+		_town_glow.mouse_filter = MOUSE_FILTER_IGNORE
+		_town_glow.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		_town_glow.texture = stage.viewport_3d.get_texture()
+		var glow := ShaderMaterial.new()
+		glow.shader = TownGlow
+		glow.set_shader_parameter("scenery_texture", _town_glow.texture)
+		_town_glow.material = glow
+		add_child(_town_glow)
+		move_child(_town_glow, stage.get_index() + 1)
+		_town_glow.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	var guide := Vector4.ZERO
+	var hovered := Vector4.ZERO
+	for id: String in _town_shortcuts:
+		var button: TownMark = _town_buttons[id]
+		if not button.visible or button.disabled or not _town_shortcuts[id].get("locked", "").is_empty():
+			continue
+		var foot: Vector2 = _town_landmarks[id].pixel
+		var half := Vector2(button.size.x * 0.60, button.size.y * 0.58)
+		var center := (foot - Vector2(0.0, half.y * 0.53)) / size
+		half /= size
+		var bounds := Vector4(center.x, center.y, half.x, half.y)
+		if _town_shortcuts[id].get("guide", false):
+			guide = bounds
+		if button.is_hovered() or button.has_focus():
+			hovered = bounds
+	_town_glow.visible = guide != Vector4.ZERO or hovered != Vector4.ZERO
+	_town_glow.material.set_shader_parameter("guide_bounds", guide)
+	_town_glow.material.set_shader_parameter("hover_bounds", hovered)
+	_town_glow.material.set_shader_parameter("reduced_motion", _motion_reduced)
 
 
 func _gray_oak_scenery() -> Dictionary:
@@ -749,8 +790,9 @@ func _draw_terrain() -> void:
 				_terrain.draw_circle(Vector2(x, y), 1.0, Color("3b382f") if fortress else Color("233335"))
 	if _overlook_width > 53.0:
 		OverlookGround.paint(_terrain, _overlook_bounds(), _root_cleared(), font, _overlook_art, impact_font_size > 15)
-	var painted_field := _field_art != null and not _has_route_art()
-	_terrain.draw_rect(rect.grow(-4 if painted_field else -14), Color("554a38") if fortress else Color("314343"), false, 1)
+	if not (_town_yard and _town_full_bleed):
+		var painted_field := _field_art != null and not _has_route_art()
+		_terrain.draw_rect(rect.grow(-4 if painted_field else -14), Color("554a38") if fortress else Color("314343"), false, 1)
 	if _battle_mode:
 		if _field_art != null and (slice.get("region") == "RG07" or _field_art.resource_path == GRAY_OAK_ROUTE_FIELDS.B1):
 			_draw_water_and_bridges()
@@ -772,7 +814,8 @@ func _draw_terrain() -> void:
 			_draw_ground_obstacles(fortress)
 	if _show_deployment:
 		_draw_deployment_grid(fortress)
-		_draw_board_legend("┅ 部署格     拖动队员调整阵位")
+		if not (_town_yard and _town_full_bleed):
+			_draw_board_legend("┅ 部署格     拖动队员调整阵位")
 	elif not _town and not _battle_mode and slice.get("phase") == "EXPLORE":
 		_draw_board_legend("◆ 当前位置     ◉ 可点击的站点", impact_font_size)
 
@@ -856,6 +899,10 @@ func _has_route_art() -> bool:
 func _field_art_rect() -> Rect2:
 	if _has_route_art():
 		return Rect2(Vector2(14, 14), size - Vector2(28, 28))
+	if _town_yard and _town_full_bleed:
+		var art_size := _field_art.get_size()
+		var fitted := art_size * maxf(size.x / art_size.x, size.y / art_size.y)
+		return Rect2((size - fitted) * Vector2(0.5, 0.24), fitted)
 	return Rect2(Vector2(4, 4), size - Vector2(8, 48 if _show_deployment else 8))
 
 
@@ -2081,8 +2128,11 @@ func _gui_input(event: InputEvent) -> void:
 					accept_event()
 					return
 			var cell := _cell_at(event.position)
-			if coordinate_map.has(cell):
+			if coordinate_map.has(cell) and (not _town_full_bleed or deployment_open):
 				cell_selected.emit(cell)
+				accept_event()
+			elif _town_yard and _town_full_bleed:
+				town_background_pressed.emit()
 				accept_event()
 
 

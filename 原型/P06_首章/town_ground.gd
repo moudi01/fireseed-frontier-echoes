@@ -74,7 +74,10 @@ static func paint_landmark_lighting(canvas: CanvasItem, landmarks: Dictionary, c
 	var store: Vector2 = landmarks.store.pixel
 	var gate: Vector2 = landmarks["departure-gate"].pixel
 
-	for entrance: Vector2 in [muster, store, gate]:
+	var entrances: Array[Vector2] = [muster, store, gate]
+	if landmarks.has("commission"):
+		entrances.append(landmarks.commission.pixel)
+	for entrance: Vector2 in entrances:
 		if models:
 			# Two-stage warm-umber grounding shadow so 3D facilities sit firmly in the dusty yard
 			var outer := PackedVector2Array([Vector2(-1.46, -0.10), Vector2(-1.02, -0.36), Vector2(1.06, -0.33),
