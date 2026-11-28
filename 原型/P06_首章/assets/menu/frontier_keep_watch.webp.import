@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://c4ot04vj6n5wv"
-path="res://.godot/imported/frontier_keep_lanterns.webp-9ed8a3fd9b26fba1f54e2533347aff1c.ctex"
+uid="uid://dobf6013ntuu3"
+path="res://.godot/imported/frontier_keep_watch.webp-80411174d4948ac31a3b8cc576cfb4e7.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/menu/frontier_keep_lanterns.webp"
-dest_files=["res://.godot/imported/frontier_keep_lanterns.webp-9ed8a3fd9b26fba1f54e2533347aff1c.ctex"]
+source_file="res://assets/menu/frontier_keep_watch.webp"
+dest_files=["res://.godot/imported/frontier_keep_watch.webp-80411174d4948ac31a3b8cc576cfb4e7.ctex"]
 
 [params]
 

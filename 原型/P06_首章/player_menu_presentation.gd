@@ -3,7 +3,7 @@ extends Control
 const Atmosphere := preload("res://menu_atmosphere.gdshader")
 const Paper := preload("res://menu_paper.gdshader")
 const TitleInk := preload("res://menu_title_ink.gdshader")
-const BackgroundPath := "res://assets/menu/frontier_keep_lanterns.webp"
+const BackgroundPath := "res://assets/menu/frontier_keep_watch.webp"
 const Ivory := Color("e8dfce")
 const PaperText := Color("ddd2bf")
 const QuietText := Color("a59988")
