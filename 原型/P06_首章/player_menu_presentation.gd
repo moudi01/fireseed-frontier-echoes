@@ -3,7 +3,7 @@ extends Control
 const Atmosphere := preload("res://menu_atmosphere.gdshader")
 const Paper := preload("res://menu_paper.gdshader")
 const TitleInk := preload("res://menu_title_ink.gdshader")
-const BackgroundPath := "res://assets/menu/frontier_keep_watch.webp"
+const BackgroundPath := "res://assets/menu/frontier_keep_watch_detail.webp"
 const Ivory := Color("e8dfce")
 const PaperText := Color("ddd2bf")
 const QuietText := Color("a59988")
@@ -121,7 +121,8 @@ func show_page(secondary: bool, large: bool, reduced: bool) -> void:
 
 
 func _process(delta: float) -> void:
-	if get_window().has_focus():
+	var window := get_window()
+	if window.visible and window.mode != Window.MODE_MINIMIZED:
 		_motion_time += delta
 		_atmosphere.set_shader_parameter("motion_time", _motion_time)
 
