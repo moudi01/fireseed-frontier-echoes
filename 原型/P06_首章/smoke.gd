@@ -591,13 +591,17 @@ func _chapter_flow(collect_whistle := true) -> void:
 	var copper := int(app.view.town_roster.copper)
 	var price := int(app.view.whistle.price)
 	if collect_whistle:
+		if not await _open_whistle_tasks():
+			return
 		for command in ["quest MG01 record", "quest MG01 witness", "quest MG01 collect CONFIRM"]:
 			if not await _command(command) or not await _check_first_chapter_copy():
 				return
 		if app.view.whistle.stage != "done" or int(app.view.town_roster.copper) != copper - price:
 			failure = "The whistle was not paid for and recorded exactly once"
 			return
-	if not await _press("town-roster"):
+	if app.town_tab == "tasks" and not await _return_from_tasks("roster"):
+		return
+	if app.town_tab != "roster" and not await _press("town-roster"):
 		return
 	for item in app.view.equipment.inventory:
 		for member in app.view.party:
@@ -779,6 +783,28 @@ func _check_commission_receipt() -> void:
 	side_checks["cancel_and_replay_transactions"] = 0
 
 
+func _open_whistle_tasks() -> bool:
+	if app.town_tab == "tasks" and app._town_drawer_open:
+		return true
+	if app._town_drawer_open and app.command_buttons.has("tasks-whistle"):
+		return await _press("tasks-whistle")
+	if app._town_drawer_open:
+		_key(KEY_ESCAPE, true)
+		_key(KEY_ESCAPE, false)
+		await get_tree().process_frame
+	return await _press("open-town-tasks")
+
+
+func _return_from_tasks(tab: String) -> bool:
+	_key(KEY_ESCAPE, true)
+	_key(KEY_ESCAPE, false)
+	await get_tree().process_frame
+	var building := "commission" if tab == "chapter" else "muster"
+	if not await _click_town_shortcut(building):
+		return false
+	return app.town_tab == tab and app._town_drawer_open
+
+
 func _check_early_whistle(reopening: bool) -> void:
 	if app.view.get("phase") != "TOWN" or app.view.get("complete") or app.view.commissioned != reopening:
 		failure = "The early whistle test must start before the first field trip"
@@ -790,19 +816,23 @@ func _check_early_whistle(reopening: bool) -> void:
 			return
 		if not await _press("opening"):
 			return
-		if app.command_buttons.has("whistle-section") or not app.view.whistle.is_empty():
+		if app._town_ui._has_evidence_task or not app.view.whistle.is_empty():
 			failure = "Whistle work was offered before the commission"
 			return
 		if not await _open_town_commission() or not await _command("quest commission CONFIRM"):
 			return
 	var before: int = app.client.frame.state_version
-	if not await _press("whistle-section"):
+	if app.command_buttons.has("quest MG01 record") or app.command_buttons.has("quest MG01 witness") \
+			or app.command_buttons.has("quest MG01 collect CONFIRM") or not await _open_whistle_tasks():
+		failure = "Whistle actions belonged outside the roster"
 		return
 	if not reopening:
 		var balance: int = app.view.town_roster.copper
 		if not await _commands(["quest MG01 record", "quest MG01 witness"]):
 			return
-		if not _panel_has(app.view.whistle.record) or not _panel_has(app.view.whistle.witness):
+		if not _panel_has(app.view.whistle.record) or not _panel_has(app.view.whistle.witness) \
+				or app._subtitle_row.get_parent() != app._town_ui.narrative_slot or not app._town_ui.narrative_slot.visible \
+				or "阿铎" in app._receipt_text.text:
 			failure = "The panel did not display the recorded registration and testimony"
 			return
 		var collect := "quest MG01 collect CONFIRM"
@@ -825,14 +855,15 @@ func _check_early_whistle(reopening: bool) -> void:
 		return
 	if app.view.whistle.stage != "done" or not _panel_has("裂口铜哨已入任务物品") \
 			or app.command_buttons.has("quest MG01 collect CONFIRM") or not app.view.hunt.is_empty() \
-			or app.command_buttons.has("challenge MG01") or not app.command_buttons.has("tutorial start"):
+			or app.command_buttons.has("challenge MG01") or app._town_tab_scroll.visible:
 		failure = "The completed whistle did not persist, or it unlocked the hunt before the archive"
 		return
 	await _capture("whistle-on-record")
-	if not await _press("whistle-section"):
+	if not await _return_from_tasks("roster"):
 		return
-	if app.whistle_open or int(app.client.frame.state_version) != (before if reopening else before + 3):
-		failure = "Closing the optional commission changed the save"
+	if app._town_ui._has_evidence_task or not app.command_buttons.has("tutorial start") \
+			or int(app.client.frame.state_version) != (before if reopening else before + 3):
+		failure = "Returning from the optional commission changed the save or left its goal marker"
 		return
 	side_checks["early_whistle"] = {"stage": app.view.whistle.stage, "copper": app.view.town_roster.copper,
 		"version": app.client.frame.state_version, "reopened": reopening, "hunt_unlocked": false, "owner_hidden": true}
@@ -1312,16 +1343,17 @@ func _check_ado_remembrance(reopening: bool) -> void:
 			return
 	else:
 		if not _panel_has("无法开启追忆（缺：裂口铜哨与铜哨证词）") or app.command_buttons.has("remember MG01") \
-				or not await _commands(["quest MG01 record", "quest MG01 witness"]):
+				or not await _open_whistle_tasks() or not await _commands(["quest MG01 record", "quest MG01 witness"]) \
+				or not await _return_from_tasks("chapter"):
 			failure = "The archive did not show the actual starting prerequisites"
 			return
 		if not _panel_has("无法开启追忆（缺：裂口铜哨）") or app.command_buttons.has("remember MG01"):
 			failure = "Testimony mistakenly unlocked remembrance without the whistle"
 			return
-		if not await _command("quest MG01 collect CONFIRM"):
+		if not await _open_whistle_tasks() or not await _command("quest MG01 collect CONFIRM") \
+				or not await _return_from_tasks("chapter"):
 			return
-		await get_tree().process_frame
-		if app.get_viewport().gui_get_focus_owner() != app.command_buttons.get("remember MG01") \
+		if not app.command_buttons.has("remember MG01") \
 				or not await _commands(["remember MG01", "remember skip MG01-W1"]):
 			failure = "Collecting both clues did not lead to the remembrance entry"
 			return

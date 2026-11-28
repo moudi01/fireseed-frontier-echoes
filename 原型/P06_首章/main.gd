@@ -102,6 +102,8 @@ var _map_column: VBoxContainer
 var _body: HBoxContainer
 var _town_notes_scroll: ScrollContainer
 var _town_notes: VBoxContainer
+var _town_notice_timer: Timer
+var _timed_town_notice := ""
 var _town_prep_header: VBoxContainer
 var _town_departure: VBoxContainer
 var _field_style := false
@@ -126,6 +128,7 @@ var notice: Label
 var _navigation_committed := false
 var subtitles: Label
 var _receipt_plate: PanelContainer
+var _field_receipt_style: StyleBoxFlat
 var _receipt_text: Label
 var dialogue_next: Button
 var dialogue_skip: Button
@@ -203,7 +206,6 @@ var tactics_member_id := ""
 var _book_swap_key := ""
 var books_open := false
 var _previewed_book: Dictionary = {}
-var whistle_open := false
 var scarf_open := false
 var _general_evidence_open := ""
 var caption_index := 0
@@ -616,6 +618,10 @@ func _build() -> void:
 	_town_notes = VBoxContainer.new()
 	_town_notes.size_flags_horizontal = SIZE_EXPAND_FILL
 	_town_notes_scroll.add_child(_town_notes)
+	_town_notice_timer = Timer.new()
+	_town_notice_timer.one_shot = true
+	_town_notice_timer.timeout.connect(_expire_town_notice)
+	add_child(_town_notice_timer)
 	_town_departure = VBoxContainer.new()
 	_town_departure.add_theme_constant_override("separation", 4)
 	_town_departure.hide()
@@ -662,16 +668,21 @@ func _build() -> void:
 	_contact_controls.add_theme_constant_override("separation", 8)
 	_field_toolbar.add_child(_contact_controls)
 	_subtitle_row = HBoxContainer.new()
+	_subtitle_row.mouse_filter = MOUSE_FILTER_IGNORE
 	_subtitle_row.add_theme_constant_override("separation", 10)
 	stack.add_child(_subtitle_row)
 	subtitles = _label(_subtitle_row, "", INK, 18)
 	subtitles.size_flags_horizontal = SIZE_EXPAND_FILL
 	subtitles.custom_minimum_size.y = 32
+	subtitles.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_receipt_plate = PanelContainer.new()
+	_receipt_plate.mouse_filter = MOUSE_FILTER_IGNORE
 	_receipt_plate.size_flags_horizontal = SIZE_EXPAND_FILL
-	_receipt_plate.add_theme_stylebox_override("panel", _box("192525", "465d52", 4, 7))
+	_field_receipt_style = _box("192525", "465d52", 4, 7)
+	_receipt_plate.add_theme_stylebox_override("panel", _field_receipt_style)
 	_subtitle_row.add_child(_receipt_plate)
 	_receipt_text = _label(_receipt_plate, "", MUTED, 16)
+	_receipt_text.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_receipt_text.theme_type_variation = &"PanelText16"
 	_receipt_text.remove_theme_font_size_override("font_size")
 	_receipt_plate.hide()
@@ -914,15 +925,8 @@ func _refresh(row: Dictionary) -> void:
 		var next: String = view.get("whistle", {}).get("stage", "")
 		if next != previous_whistle:
 			notice.text = ""
-			match next:
-				"witness": focus_key = "quest MG01 witness"
-				"collect": focus_key = "quest MG01 collect CONFIRM"
-				"done":
-					var hunt: Dictionary = view.get("hunt", {})
-					if hunt.get("defeated", false) and not hunt.awakened and hunt.evidence:
-						focus_key = "remember MG01"
-					else:
-						focus_key = "town-expedition" if view.get("chapter", {}).get("archived", false) else "whistle-section"
+			var active: Variant = model.get("active")
+			focus_key = "dialogue next" if active is Dictionary else _whistle_action_key(next)
 	if phase == "TOWN":
 		var scarf: Dictionary = view.get("scarf", {})
 		if scarf_open and not previous_scarf.is_empty() and scarf.get("stage") != previous_scarf and row.get("status") == "COMMITTED":
@@ -1935,10 +1939,10 @@ func _mount_town(active: bool) -> void:
 		board.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 		_side_panel.reparent(_town_ui.drawer, false)
 		_side_panel.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-		_subtitle_row.reparent(_town_notes, false)
+		_subtitle_row.reparent(_town_ui.narrative_slot, false)
+		_receipt_plate.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+		_receipt_text.add_theme_color_override("font_color", INK)
 		notice.reparent(_town_notes, false)
-		for button in [dialogue_next, dialogue_skip]:
-			button.size_flags_vertical = SIZE_SHRINK_BEGIN
 		_frame.hide()
 		_town_ui.show()
 		_town_ui.set_drawer(_town_drawer_open, true)
@@ -1954,12 +1958,19 @@ func _mount_town(active: bool) -> void:
 		_side_panel.reparent(_body, false)
 		_side_panel.add_theme_stylebox_override("panel", _field_panel if _field_style else _standard_panel)
 		_town_notes_scroll.hide()
+		_town_notice_timer.stop()
+		_timed_town_notice = ""
 		_subtitle_row.reparent(_frame_stack, false)
+		_receipt_plate.add_theme_stylebox_override("panel", _field_receipt_style)
+		_receipt_text.add_theme_color_override("font_color", MUTED)
 		notice.reparent(_frame_stack, false)
 		notice.add_theme_font_size_override("font_size", 15)
 		notice.add_theme_color_override("font_color", MUTED)
 		for button in [dialogue_next, dialogue_skip]:
-			button.size_flags_vertical = SIZE_SHRINK_CENTER
+			button.theme_type_variation = &"FieldButton" if _field_style else &""
+			button.remove_theme_font_size_override("font_size")
+			button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			button.custom_minimum_size.y = 0.0
 		window.content_scale_aspect = _town_restore_aspect
 		_frame.show()
 
@@ -2006,18 +2017,15 @@ func _present_town(guided: bool) -> void:
 	_town_ui.set_tutorial_active(guided)
 	_town_ui.present(day, goal, purse, _material_totals.text,
 		"沈砚" if not guide.is_empty() else "", guide, settings["大字"], settings["低动态"], available,
-		not journal_key.is_empty() and journal_key != _journal_read_key)
+		not journal_key.is_empty() and journal_key != _journal_read_key, _town_evidence_waiting())
 	_town_ui.set_drawer(_town_drawer_open)
-	notice.visible = notice.visible and not notice.text.is_empty()
-	_town_notes_scroll.visible = not guided and not tasks_popup and not confirming and town_tab != "recruit" \
-		and (_subtitle_row.visible or notice.visible)
-	var notes_height := (164.0 if settings["大字"] else 126.0) if _subtitle_row.visible else 54.0
-	var compact := _town_departure.visible or _uses_compact_town_roster()
-	notice.add_theme_font_size_override("font_size", (16 if settings["大字"] else 13) if compact else 15)
-	notice.add_theme_color_override("font_color", Color("ac9c89") if compact else MUTED)
-	if compact:
-		notes_height = (98.0 if settings["大字"] else 77.0) if _subtitle_row.visible else 38.0
-	_town_notes_scroll.custom_minimum_size.y = minf(notes_height, _town_ui.drawer.size.y * 0.26)
+	_style_town_action(dialogue_next, "TownQuick", 14, 32.0)
+	_style_town_action(dialogue_skip, "TownPill", 13, 30.0)
+	for button in [dialogue_next, dialogue_skip]:
+		button.size_flags_horizontal = SIZE_SHRINK_END
+		button.size_flags_vertical = SIZE_SHRINK_CENTER
+	_town_ui.set_narrative_visible(not guided and not confirming and not settings_open and _subtitle_row.visible)
+	_present_town_notice(not guided and not confirming and not settings_open and _town_drawer_open)
 	TownText.apply(_side_panel, _field_title_font)
 	if available and not guided:
 		if confirmation.is_empty():
@@ -2030,6 +2038,33 @@ func _present_town(guided: bool) -> void:
 			for key: String in ["opening-replay", "journal", "return-menu"]:
 				_town_ui.buttons[key].disabled = true
 	_present_town_spotlight(guided)
+
+
+func _present_town_notice(available: bool) -> void:
+	notice.visible = notice.visible and not notice.text.strip_edges().is_empty()
+	_town_notes_scroll.visible = available and notice.visible
+	var error := notice.text.strip_edges() == _town_notice_error and not _town_notice_error.is_empty()
+	notice.add_theme_font_size_override("font_size", 16 if settings["大字"] else 14)
+	notice.add_theme_color_override("font_color", ALERT if error else MUTED)
+	_town_notes_scroll.custom_minimum_size.y = minf(46.0 if settings["大字"] else 36.0, _town_ui.drawer.size.y * 0.26)
+	var transient := notice.text if _town_notes_scroll.visible and not error else ""
+	if transient != _timed_town_notice:
+		_timed_town_notice = transient
+		if transient.is_empty():
+			_town_notice_timer.stop()
+		else:
+			_town_notice_timer.start(3.0)
+
+
+func _expire_town_notice() -> void:
+	if _town_full_bleed and not _timed_town_notice.is_empty() and notice.text == _timed_town_notice:
+		if get_viewport().gui_is_dragging():
+			_town_notice_timer.start(0.25)
+			return
+		notice.text = ""
+		notice.hide()
+		_town_notes_scroll.hide()
+	_timed_town_notice = ""
 
 
 func _town_hud_action(key: String) -> void:
@@ -2086,6 +2121,9 @@ func _render_subtitle() -> void:
 			line = active["line"]
 			if view.get("phase") == "TOWN" and notice.text == line["text"]:
 				notice.text = ""
+			if active.get("id") == "quest-MG01-witness":
+				line = line.duplicate()
+				line["text"] = view.get("whistle", {}).get("witness", line["text"])
 			if _is_ado_report_receipt(active):
 				line = line.duplicate()
 				if _ado_first_report_receipt.is_empty():
@@ -2126,6 +2164,10 @@ func _render_subtitle() -> void:
 
 
 func _advance_dialogue(action: String) -> void:
+	var active: Variant = model.get("active")
+	if town_tab == "tasks" and active is Dictionary and str(active.get("id", "")).begins_with("quest-MG01-") \
+			and (action == "skip" or int(active.cursor) + 1 >= int(active.line_count)):
+		focus_key = _whistle_action_key(view.get("whistle", {}).get("stage", ""))
 	client.submit("dialogue", [action])
 
 
@@ -2524,7 +2566,8 @@ func _town_task_overview() -> void:
 		_town_task_chapter()
 	else:
 		_town_task_departure()
-	if not _town_active_tasks():
+	_town_evidence_cards()
+	if not _town_active_tasks() and not _town_evidence_waiting():
 		_label(actions, "当前无其他进行中的支线委托", MUTED, 16)
 
 
@@ -2780,7 +2823,6 @@ func _tutorial_preparation(party: Array, has_records: bool, compact: bool) -> vo
 		recommend.tooltip_text = ChapterCopy.text("UI.S03.BTN.AUTO_DEPLOY")
 		_style_town_action(recommend, "TownQuick", 15, 31.0)
 		_style_town_action(_rest_action(quick), "TownQuick", 15, 31.0)
-		_whistle_section(quick)
 	var has_supply := int(view.supply) >= 1
 	var blocker: String = view.preparation.get("deployment_error", "")
 	var recovery_hint := _rescue_team_hint(blocker) if has_records else ""
@@ -2951,6 +2993,8 @@ func _town_tab(tab: String, selection := "", section := "") -> void:
 	town_tab = tab
 	focus_key = ""
 	match tab:
+		"tasks":
+			focus_key = selection
 		"chapter":
 			var chapter: Dictionary = view.get("chapter", {})
 			if not selection.is_empty():
@@ -3043,7 +3087,6 @@ func _chapter_actions() -> void:
 		if not dialogue.is_empty():
 			_label(actions, dialogue, INK, 16)
 			_label(actions, ChapterCopy.whistle_tip(stage, int(whistle.price)), MUTED, 16)
-		_whistle_actions(whistle)
 		var archived_budget: Dictionary = chapter.archive_budget
 		_label(actions, "出征预算 %d Cost · 战斗预算 %d Cost" % [
 			int(archived_budget.expedition), int(archived_budget.battle)], MUTED, 16)
@@ -3063,8 +3106,9 @@ func _chapter_actions() -> void:
 					_hunt_report(hunt)
 			if hunt.id == "MG02":
 				_scarf_section(view.scarf)
-	else:
-		_whistle_section()
+	if not view.get("whistle", {}).is_empty():
+		var stage: String = view.whistle.stage
+		_button("查看铜哨寄存委托", "tasks-whistle", _town_tab.bind("tasks", _whistle_action_key(stage)))
 	for original: Dictionary in view.get("later_evidence", {}).values():
 		_general_evidence_section(original)
 
@@ -3191,55 +3235,93 @@ func _preview_chapter_book(book: Dictionary) -> void:
 	_archive_page.show_readers(book.get("learners", []), book.get("known", []), settings["大字"])
 
 
-func _whistle_section(parent: Container = null) -> void:
+func _whistle_action_key(stage: String) -> String:
+	return {"record": "quest MG01 record", "witness": "quest MG01 witness",
+		"collect": "quest MG01 collect CONFIRM"}.get(stage, "")
+
+
+func _town_evidence_waiting() -> bool:
+	for key: String in ["whistle", "scarf"]:
+		if view.get(key, {}).get("stage") in ["record", "witness", "collect"]:
+			return true
+	for original: Dictionary in view.get("later_evidence", {}).values():
+		if original.get("stage") in ["record", "witness", "collect"]:
+			return true
+	return false
+
+
+func _town_evidence_cards() -> void:
 	var whistle: Dictionary = view.get("whistle", {})
-	if whistle.is_empty():
+	var scarf: Dictionary = view.get("scarf", {})
+	var evidence: Dictionary = view.get("later_evidence", {})
+	if whistle.is_empty() and scarf.is_empty() and evidence.is_empty():
 		return
-	var prompt := "铜哨已领 · 查看委托" if whistle.stage == "done" else "铜哨寄存"
-	var label := ("收起铜哨" if parent != null else "收起铜哨委托") if whistle_open else prompt
-	if parent != null and not whistle_open:
-		label = "铜哨寄存"
-	var shortcut := _button(label, "whistle-section", _toggle_whistle, true, parent)
-	if parent != null:
-		_style_town_action(shortcut, "TownQuick", 15, 31.0)
-		shortcut.tooltip_text = prompt
-	if whistle_open:
-		_whistle_actions(whistle)
+	_label(actions, "城镇支线 / 证物委托", GOLD, 19)
+	if not whistle.is_empty():
+		_whistle_task_card(whistle)
+	if not scarf.is_empty():
+		_town_task_row(str(scarf.name) + " · 认领委托", _evidence_task_stage(scarf.stage),
+			"前往旧档案", "tasks-evidence-MG02", _open_evidence_archive.bind("MG02"))
+	for original: Dictionary in evidence.values():
+		_town_task_row(str(original.item) + " · 证物委托", _evidence_task_stage(original.stage),
+			"前往旧档案", "tasks-evidence-" + original.id, _open_evidence_archive.bind(original.id))
 
 
-func _toggle_whistle() -> void:
-	whistle_open = not whistle_open
-	focus_key = "whistle-section"
-	_render()
+func _evidence_task_stage(stage: String) -> String:
+	return {"record": "待查阅登记", "witness": "待核实证词", "collect": "待取回",
+		"done": "已收入任务物品", "field": "已登记为现场自取"}.get(stage, "")
 
 
-func _whistle_actions(whistle: Dictionary) -> void:
-	for text: String in [whistle.get("record", ""), whistle.get("witness", "")]:
+func _open_evidence_archive(id: String) -> void:
+	if id == "MG02":
+		scarf_open = true
+		_town_tab("chapter", "scarf-section")
+	else:
+		_general_evidence_open = id
+		_town_tab("chapter", "general-evidence-" + id)
+
+
+func _whistle_task_card(whistle: Dictionary) -> void:
+	var card := PanelContainer.new()
+	card.add_theme_stylebox_override("panel", _box("39291d94", "806346", 4, 12))
+	actions.add_child(card)
+	var body := VBoxContainer.new()
+	body.add_theme_constant_override("separation", 6)
+	card.add_child(body)
+	_label(body, "裂口铜哨 · 寄存委托", INK, 21)
+	if view.get("chapter", {}).get("archived", false):
+		var tip := ChapterCopy.whistle_tip(whistle.stage, int(whistle.get("price", 0)))
+		if not tip.is_empty():
+			_label(body, tip, MUTED, 16)
+	var captions := {"record": "寄存登记", "witness": "秦姨证词"}
+	for key: String in captions:
+		var text: String = whistle.get(key, "")
 		if not text.is_empty():
-			_label(actions, text, MUTED, 16)
+			_label(body, captions[key], GOLD, 15)
+			_label(body, text, INK, 16)
+	var entry: Button
 	match whistle.get("stage", ""):
 		"record":
-			_input_action("查阅铜哨寄存登记", "quest", ["MG01", "record"])
+			entry = _input_action("查阅寄存登记", "quest", ["MG01", "record"], "", true, body)
 		"witness":
-			_input_action("向秦姨核对证词", "quest", ["MG01", "witness"])
+			entry = _input_action("向秦姨核对证词", "quest", ["MG01", "witness"], "", true, body)
 		"collect":
 			var price := int(whistle.price)
 			var copper := int(view.town_roster.copper)
 			if copper < price:
-				_label(actions, "修缮还差 %d 铜" % (price - copper), ALERT, 16)
-			_input_action("修缮并取回铜哨 · %d 铜" % price, "quest", ["MG01", "collect", "CONFIRM"],
-				"支付 %d 铜取回同一件裂口铜哨。" % price, copper >= price)
+				_label(body, "修缮还差 %d 铜" % (price - copper), ALERT, 16)
+			entry = _input_action("修缮并取回铜哨 · %d 铜" % price, "quest", ["MG01", "collect", "CONFIRM"],
+				"支付 %d 铜取回同一件裂口铜哨。" % price, copper >= price, body)
 		"done":
-			_label(actions, "裂口铜哨已入任务物品", MUTED, 16)
-			_whistle_receipt(whistle)
+			_label(body, "裂口铜哨已入任务物品", GOLD, 16)
+			var collection: Dictionary = whistle.get("collection", {})
+			if not collection.is_empty():
+				_label(body, _whistle_receipt_text(collection), MUTED, 16)
 		"field":
-			_label(actions, "这件铜哨已登记为现场自取。", MUTED, 16)
-
-
-func _whistle_receipt(whistle: Dictionary) -> void:
-	var collection: Dictionary = whistle.get("collection", {})
-	if not collection.is_empty():
-		_label(actions, _whistle_receipt_text(collection), MUTED, 16)
+			_label(body, "这件铜哨已登记为现场自取。", MUTED, 16)
+	if entry != null:
+		_style_town_action(entry, "TownDepart" if whistle.stage == "collect" else "TownQuick", 15, 34.0)
+		entry.size_flags_horizontal = SIZE_SHRINK_BEGIN
 
 
 func _whistle_receipt_text(collection: Dictionary) -> String:

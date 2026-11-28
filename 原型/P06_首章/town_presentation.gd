@@ -17,6 +17,7 @@ const DRAWER_CONTENT_MARGIN := 13.0
 
 var world: Control
 var drawer: Control
+var narrative_slot: PanelContainer
 var buttons: Dictionary = {}
 var drawer_open := false
 
@@ -66,6 +67,7 @@ var _compact_popup := false
 var _tasks_popup := false
 var _confirmation_popup := false
 var _has_unread_journal := false
+var _has_evidence_task := false
 var _tutorial_active := false
 
 
@@ -143,6 +145,12 @@ func compose(serif: Font, sans: Font = null) -> void:
 	_goal.pressed.connect(func(): action_requested.emit("open-town-tasks"))
 	_header.add_child(_goal)
 	buttons["open-town-tasks"] = _goal
+	_goal.draw.connect(func() -> void:
+		if _has_evidence_task:
+			var badge := Vector2(_goal.size.x - 4.0 * _unit, 5.0 * _unit)
+			_goal.draw_circle(badge, 4.4 * _unit, COAL, true, -1.0, true)
+			_goal.draw_circle(badge, 3.0 * _unit, Color("e69a64"), true, -1.0, true)
+	)
 	_resources = _label(_header, "", IVORY, true)
 	_resources.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_materials = _label(_header, "", MUTED, true)
@@ -164,6 +172,21 @@ func compose(serif: Font, sans: Font = null) -> void:
 
 	_hints = _region(self, true)
 	_hints.draw.connect(_draw_input_hints)
+	narrative_slot = PanelContainer.new()
+	narrative_slot.name = "NarrativeSlot"
+	narrative_slot.mouse_filter = MOUSE_FILTER_IGNORE
+	var plate := _style(Color("211812ed"), Color("866543"))
+	plate.set_content_margin(SIDE_LEFT, 14.0)
+	plate.set_content_margin(SIDE_RIGHT, 12.0)
+	plate.set_content_margin(SIDE_TOP, 8.0)
+	plate.set_content_margin(SIDE_BOTTOM, 8.0)
+	plate.shadow_color = Color("10090482")
+	plate.shadow_size = 5
+	plate.shadow_offset = Vector2(0.0, 2.0)
+	narrative_slot.add_theme_stylebox_override("panel", plate)
+	add_child(narrative_slot)
+	narrative_slot.hide()
+	narrative_slot.minimum_size_changed.connect(_layout_narrative, CONNECT_DEFERRED)
 	TextFinish.apply(_header, _serif)
 	TextFinish.apply(_guide_layer, _serif)
 	resized.connect(_layout)
@@ -174,7 +197,8 @@ func compose(serif: Font, sans: Font = null) -> void:
 
 
 func present(day: int, goal: String, resources: String, materials: String, speaker: String,
-		guide: String, large: bool, reduced: bool, input_available: bool, has_unread_journal := false) -> void:
+		guide: String, large: bool, reduced: bool, input_available: bool, has_unread_journal := false,
+		has_evidence_task := false) -> void:
 	_date.text = "暮汀 · 第 %d 日" % day
 	_goal.text = goal.trim_prefix("当前") if goal.begins_with("当前目标") else goal
 	if not _goal.text.is_empty() and not _goal.text.begins_with("目标"):
@@ -189,6 +213,10 @@ func present(day: int, goal: String, resources: String, materials: String, speak
 		_guide.text = guide
 	_large = large
 	_input_available = input_available
+	if _has_evidence_task != has_evidence_task:
+		_has_evidence_task = has_evidence_task
+		_goal.tooltip_text = "查看当前已接取的任务与委托 · 有证物委托待处理" if has_evidence_task else "查看当前已接取的任务与委托"
+		_goal.queue_redraw()
 	if _has_unread_journal != has_unread_journal:
 		_has_unread_journal = has_unread_journal
 		buttons["journal"].queue_redraw()
@@ -237,6 +265,7 @@ func set_drawer(open: bool, immediate := false) -> void:
 	_refresh_guide(immediate)
 	_refresh_actions()
 	_layout_header()
+	_layout_narrative()
 	_hints.queue_redraw()
 
 	var target := 1.0 if open else 0.0
@@ -248,7 +277,17 @@ func set_drawer(open: bool, immediate := false) -> void:
 	_drawer_tween.tween_method(_apply_drawer, _drawer_amount, target, duration).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
 
+func set_narrative_visible(show_content: bool) -> void:
+	if narrative_slot.visible != show_content:
+		narrative_slot.visible = show_content
+		_refresh_guide(show_content)
+		_refresh_actions()
+	if show_content:
+		_layout_narrative()
+
+
 func reset() -> void:
+	set_narrative_visible(false)
 	_guide_text = ""
 	set_drawer(false, true)
 
@@ -295,7 +334,7 @@ func _apply_drawer(amount: float) -> void:
 
 
 func _refresh_guide(immediate := false) -> void:
-	var desired := not drawer_open and not _tutorial_active and not _guide_text.is_empty()
+	var desired := not drawer_open and not _tutorial_active and not narrative_slot.visible and not _guide_text.is_empty()
 	if desired == _guide_visible and not immediate:
 		return
 	_guide_visible = desired
@@ -327,9 +366,22 @@ func _layout() -> void:
 	_layout_header()
 	_layout_guide()
 	_layout_drawer()
+	_layout_narrative()
 	_apply_drawer(_drawer_amount)
 	_apply_guide(_guide_amount)
 	_hints.queue_redraw()
+
+
+func _layout_narrative() -> void:
+	if not is_instance_valid(narrative_slot) or not narrative_slot.visible:
+		return
+	var alongside := drawer_open and _formation_popup
+	var available := _popup_rect.position.x if alongside else size.x
+	var width := available * 0.86 if alongside else minf(760.0, available * 0.58)
+	var minimum := narrative_slot.get_combined_minimum_size()
+	var height := maxf(48.0 * _unit, minimum.y)
+	var left := (available - width) * 0.5
+	_place(narrative_slot, Rect2(left, size.y - 45.0 * _unit - height, width, height))
 
 
 func _layout_header() -> void:
