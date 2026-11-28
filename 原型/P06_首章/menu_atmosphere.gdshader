@@ -37,7 +37,7 @@ float soft_ellipse(vec2 offset, vec2 axes) {
 	return 1.0 - smoothstep(0.08, 1.0, dot(point, point));
 }
 
-vec3 fire_motion(vec2 pixel) {
+vec3 fire_motion(vec2 pixel, float fire_time) {
 	vec3 effect = vec3(0.0);
 	for (int i = 0; i < FIRE_SOURCES.length(); i++) {
 		vec3 source = FIRE_SOURCES[i];
@@ -49,9 +49,9 @@ vec3 fire_motion(vec2 pixel) {
 			continue;
 		}
 		float phase = float(i) * 1.73;
-		float flutter = sin(motion_time * 5.4 + phase);
-		float flutter_fast = sin(motion_time * 8.9 + phase * 1.9);
-		float reach = 1.0 + 0.045 * sin(motion_time * 2.25 + phase);
+		float flutter = sin(fire_time * 5.4 + phase);
+		float flutter_fast = sin(fire_time * 8.9 + phase * 1.9);
+		float reach = 1.0 + 0.045 * sin(fire_time * 2.25 + phase);
 		float light_pool = soft_ellipse(offset, light_axes * reach);
 		effect.z += light_pool * (0.077 * flutter + 0.022 * flutter_fast);
 		if (i > 0) {
@@ -108,7 +108,7 @@ void fragment() {
 	float motion_strength = smoothstep(0.0, 0.48, motion_time);
 	vec3 flame = vec3(0.0);
 	if (motion_strength > 0.0 && pixel.x > 660.0) {
-		flame = fire_motion(pixel) * motion_strength;
+		flame = fire_motion(pixel, motion_time / 3.0) * motion_strength;
 	}
 	vec3 color = sample_detail(photo_uv + flame.xy / PHOTO_SIZE, SCREEN_PIXEL_SIZE);
 	color *= 1.0 + flame.z;
