@@ -25,6 +25,8 @@ const OpeningArt = preload("res://opening_art.gd")
 const OpeningDialogue := preload("res://opening_dialogue.gd")
 const SceneTransition := preload("res://scene_transition.gd")
 const TownPresentation := preload("res://town_presentation.gd")
+const TownRosterRow := preload("res://town_roster_row.gd")
+const DialogueInk := preload("res://dialogue_ink.gdshader")
 const SearchChart = preload("res://search_chart.gd")
 const CombatTile = preload("res://combat_tile.gd")
 const CombatLog = preload("res://combat_log.gd")
@@ -91,6 +93,8 @@ var _map_column: VBoxContainer
 var _body: HBoxContainer
 var _town_notes_scroll: ScrollContainer
 var _town_notes: VBoxContainer
+var _town_prep_header: VBoxContainer
+var _town_departure: VBoxContainer
 var _field_style := false
 var _field_frame: StyleBoxFlat
 var _field_panel: StyleBoxFlat
@@ -211,7 +215,8 @@ var focus_key := ""
 var profile_panels := false
 var panel_timings: Array[Dictionary] = []
 var _action_scroll: ScrollContainer
-var _town_navigation: GridContainer
+var _town_tab_scroll: ScrollContainer
+var _town_navigation: HBoxContainer
 var _town_buttons: Dictionary = {}
 var _combat_actions: VBoxContainer
 var _general_actions: VBoxContainer
@@ -554,12 +559,19 @@ func _build() -> void:
 	var side_stack := VBoxContainer.new()
 	side_stack.add_theme_constant_override("separation", 10)
 	_side_panel.add_child(side_stack)
-	_town_navigation = GridContainer.new()
-	_town_navigation.columns = 3
-	_town_navigation.add_theme_constant_override("h_separation", 5)
-	_town_navigation.add_theme_constant_override("v_separation", 4)
-	side_stack.add_child(_town_navigation)
+	_town_tab_scroll = ScrollContainer.new()
+	_town_tab_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_town_tab_scroll.follow_focus = true
+	side_stack.add_child(_town_tab_scroll)
+	_town_navigation = HBoxContainer.new()
+	_town_navigation.add_theme_constant_override("separation", 5)
+	_town_navigation.size_flags_horizontal = SIZE_EXPAND_FILL
+	_town_tab_scroll.add_child(_town_navigation)
 	_build_town_tabs()
+	_town_prep_header = VBoxContainer.new()
+	_town_prep_header.add_theme_constant_override("separation", 5)
+	_town_prep_header.hide()
+	side_stack.add_child(_town_prep_header)
 	_action_scroll = ScrollContainer.new()
 	_action_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_action_scroll.follow_focus = true
@@ -573,6 +585,10 @@ func _build() -> void:
 	_town_notes = VBoxContainer.new()
 	_town_notes.size_flags_horizontal = SIZE_EXPAND_FILL
 	_town_notes_scroll.add_child(_town_notes)
+	_town_departure = VBoxContainer.new()
+	_town_departure.add_theme_constant_override("separation", 4)
+	_town_departure.hide()
+	side_stack.add_child(_town_departure)
 	var pages := VBoxContainer.new()
 	pages.size_flags_horizontal = SIZE_EXPAND_FILL
 	_action_scroll.add_child(pages)
@@ -727,6 +743,7 @@ func _refresh(row: Dictionary) -> void:
 	var was_merger_pending: bool = view.get("finale", {}).get("merger", {}).get("pending", false)
 	var was_seal_pending: bool = view.get("finale", {}).get("agla", {}).get("seal_pending", false)
 	var returned_scouting: bool = view.get("scouting", {}).get("delivered_here", false)
+	var previous_party: Array = view.get("party", [])
 	var previous_map: Variant = model.get("map")
 	model = row.get("presentation", {})
 	view = model.get("slice", {})
@@ -803,6 +820,8 @@ func _refresh(row: Dictionary) -> void:
 		_battle_log_open = false
 		board.focus_battle_actor("")
 	if phase == "TOWN":
+		if _uses_compact_town_roster() and not selected_id.is_empty():
+			_sync_town_selection(previous_party)
 		if view.get("commissioned", false) and (initial_snapshot or previous_phase != "TOWN"):
 			_town_drawer_open = true
 		var seal_pending: bool = view.get("finale", {}).get("agla", {}).get("seal_pending", false)
@@ -1157,10 +1176,14 @@ func _site_name(site: String, fallback: String) -> String:
 
 
 func _clear_actions(page: VBoxContainer, buttons: Dictionary) -> void:
+	_clear_panel_children(page)
+	buttons.clear()
+
+
+func _clear_panel_children(page: Control) -> void:
 	for node in page.get_children():
 		page.remove_child(node)
 		node.queue_free()
-	buttons.clear()
 
 
 func _build_player_menu() -> void:
@@ -1388,7 +1411,10 @@ func _render() -> void:
 		actions = _general_actions
 		command_buttons = _general_buttons
 		_clear_actions(actions, command_buttons)
-	_town_navigation.hide()
+	_town_tab_scroll.hide()
+	for section in [_town_prep_header, _town_departure]:
+		section.hide()
+		_clear_panel_children(section)
 	var font_size := 24 if settings["大字"] else 16
 	if theme.default_font_size != font_size:
 		theme.default_font_size = font_size
@@ -1749,6 +1775,8 @@ func _mount_town(active: bool) -> void:
 		_town_notes_scroll.hide()
 		_subtitle_row.reparent(_frame_stack, false)
 		notice.reparent(_frame_stack, false)
+		notice.add_theme_font_size_override("font_size", 15)
+		notice.add_theme_color_override("font_color", MUTED)
 		for button in [dialogue_next, dialogue_skip]:
 			button.size_flags_vertical = SIZE_SHRINK_CENTER
 		window.content_scale_aspect = _town_restore_aspect
@@ -1773,6 +1801,11 @@ func _present_town() -> void:
 	notice.visible = notice.visible and not notice.text.is_empty()
 	_town_notes_scroll.visible = _subtitle_row.visible or notice.visible
 	var notes_height := (164.0 if settings["大字"] else 126.0) if _subtitle_row.visible else 54.0
+	var compact := _town_departure.visible
+	notice.add_theme_font_size_override("font_size", (16 if settings["大字"] else 13) if compact else 15)
+	notice.add_theme_color_override("font_color", Color("ac9c89") if compact else MUTED)
+	if compact:
+		notes_height = (98.0 if settings["大字"] else 77.0) if _subtitle_row.visible else 38.0
 	_town_notes_scroll.custom_minimum_size.y = minf(notes_height, _town_ui.drawer.size.y * 0.26)
 	if available:
 		command_buttons.merge(_town_ui.buttons, true)
@@ -2016,15 +2049,30 @@ func _on_opening_cut_pose(pose: Dictionary, finished: bool) -> void:
 
 func _build_town_tabs() -> void:
 	theme.set_type_variation("TownTab", "Button")
-	theme.set_stylebox("normal", "TownTab", _box("221a14ed", "69563dbb", 2, 6))
-	theme.set_stylebox("hover", "TownTab", _box("3e2d20", "be9565", 2, 6))
-	theme.set_stylebox("pressed", "TownTab", _box("533629", "c68b5d", 2, 6))
-	theme.set_stylebox("disabled", "TownTab", _box("493024", "a5704d", 2, 6))
-	theme.set_color("font_disabled_color", "TownTab", GOLD)
+	for state: String in ["normal", "hover", "pressed", "focus", "disabled"]:
+		var style := _box("00000000", "00000000", 0, 3)
+		style.set_border_width_all(0)
+		if state in ["focus", "disabled", "pressed"]:
+			style.set_border_width(SIDE_BOTTOM, 1)
+			style.border_color = Color("e6a579") if state == "focus" else Color("ba523e")
+		theme.set_stylebox(state, "TownTab", style)
+	theme.set_font("font", "TownTab", _field_title_font)
+	theme.set_color("font_color", "TownTab", Color("e6ddd0"))
+	theme.set_color("font_hover_color", "TownTab", Color("fff7e6"))
+	theme.set_color("font_disabled_color", "TownTab", Color("f0c899"))
+	theme.set_type_variation("TownTabScroll", "HScrollBar")
+	var track := _box("00000000", "00000000", 0, 0)
+	track.set_content_margin(SIDE_TOP, 2.0)
+	track.set_content_margin(SIDE_BOTTOM, 2.0)
+	theme.set_stylebox("scroll", "TownTabScroll", track)
+	for state: String in ["grabber", "grabber_highlight", "grabber_pressed"]:
+		theme.set_stylebox(state, "TownTabScroll", _box("8b6d4a91", "00000000", 1, 0))
+	_town_tab_scroll.get_h_scroll_bar().theme_type_variation = &"TownTabScroll"
+	_build_town_preparation_styles()
 	var tabs := {
 		"chapter": ["旧档案", "旧档案"],
 		"roster": ["队伍", "队伍与装备"],
-		"skills": ["技能书", "技能书"],
+		"skills": ["技能", "技能书"],
 		"expedition": ["远征", "远征与补给"],
 		"supplies": ["补给", "护运补给"],
 		"construction": ["施工", "城镇施工"],
@@ -2043,19 +2091,66 @@ func _build_town_tabs() -> void:
 		entry.tooltip_text = tabs[tab][1]
 		_town_navigation.add_child(entry)
 		_town_buttons[tab] = entry
-	_town_navigation.hide()
+	_town_tab_scroll.hide()
 
 
 func _show_town_tabs(available: Dictionary) -> void:
-	_town_navigation.show()
+	_town_tab_scroll.show()
 	for tab: String in _town_buttons:
 		var entry: Button = _town_buttons[tab]
 		entry.visible = available[tab]
 		if entry.visible:
 			entry.disabled = tab == town_tab
-			entry.add_theme_font_size_override("font_size", 21 if settings["大字"] else 16)
-			entry.custom_minimum_size.y = 39.0 if settings["大字"] else 33.0
+			entry.add_theme_font_size_override("font_size", 20 if settings["大字"] else 15)
+			entry.custom_minimum_size.y = 35.0 if settings["大字"] else 28.0
 			command_buttons["town-" + tab] = entry
+			if entry.disabled:
+				_town_tab_scroll.ensure_control_visible.call_deferred(entry)
+
+
+func _build_town_preparation_styles() -> void:
+	for type: String in ["TownQuick", "TownPill", "TownPosition", "TownDepart"]:
+		theme.set_type_variation(type, "Button")
+		theme.set_font("font", type, _field_title_font)
+		theme.set_color("font_color", type, Color("e6ddd0"))
+		theme.set_color("font_hover_color", type, Color("fff7e6"))
+		theme.set_color("font_pressed_color", type, Color("fff7e6"))
+		theme.set_color("font_disabled_color", type, Color("a99a85"))
+		var radius := 12 if type == "TownPill" else 2
+		for state: String in ["normal", "hover", "pressed", "focus", "disabled"]:
+			var fill: String = {"normal": "34271a69", "hover": "493728b7", "pressed": "593d2b", "focus": "00000000",
+				"disabled": "2a21184f"}[state]
+			var edge: String = {"normal": "806c514d", "hover": "a18461a0", "pressed": "ae845f", "focus": "d1a763",
+				"disabled": "7664482e"}[state]
+			theme.set_stylebox(state, type, _box(fill, edge, radius, 4))
+	theme.set_color("font_color", "TownPosition", Color("cab491"))
+	for state: String in ["normal", "hover", "pressed"]:
+		var palette: Array = {
+			"normal": ["ead7b5", "d7b98c"],
+			"hover": ["f5e5c9", "e7c999"],
+			"pressed": ["d7b888", "cdaa77"],
+		}[state]
+		var ink := Gradient.new()
+		ink.colors = PackedColorArray([Color(palette[0]), Color(palette[1])])
+		var parchment := GradientTexture2D.new()
+		parchment.gradient = ink
+		parchment.width = 2
+		parchment.height = 48
+		parchment.fill_to = Vector2(0, 1)
+		var style := StyleBoxTexture.new()
+		style.texture = parchment
+		style.set_content_margin_all(5.0)
+		theme.set_stylebox(state, "TownDepart", style)
+		theme.set_color("font_" + ("color" if state == "normal" else state + "_color"), "TownDepart", Color("1d1916"))
+
+
+func _style_town_action(control: Button, type: String, pixels: int, height: float) -> void:
+	control.theme_type_variation = type
+	control.add_theme_font_size_override("font_size", pixels + (4 if settings["大字"] else 0))
+	control.custom_minimum_size.y = height + (5.0 if settings["大字"] else 0.0)
+	control.size_flags_horizontal = SIZE_EXPAND_FILL
+	control.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	control.autowrap_mode = TextServer.AUTOWRAP_OFF
 
 
 func _town_actions() -> void:
@@ -2131,7 +2226,12 @@ func _town_actions() -> void:
 	if town_tab == "expedition" and can_expedition:
 		_expedition_actions()
 		return
-	_label(actions, "队伍整备" if view.get("complete", false) else "出发前整备", GOLD, 24)
+	var compact := _uses_compact_town_roster()
+	if compact:
+		_town_prep_header.show()
+		_town_preparation_title()
+	else:
+		_label(actions, "队伍整备" if complete else "出发前整备", GOLD, 24)
 	var last_trip: Dictionary = view.get("last_trip", {})
 	if not last_trip.is_empty():
 		_last_trip_actions(last_trip)
@@ -2141,44 +2241,18 @@ func _town_actions() -> void:
 	if view.get("settlement") is Dictionary:
 		_summary()
 	var party: Array = view.get("party", [])
-	if not view.get("complete", false):
-		var budget: Dictionary = view.budget
-		_label(actions, ChapterCopy.text("UI.S03.HUD.COST_SUMMARY", [
-			int(view.resources.expedition_used), int(budget.expedition),
-			int(view.resources.battle_used), int(budget.battle)]), MUTED, 16)
-		var budget_hint := _deployment_budget_hint(selected_id)
-		if not budget_hint.is_empty():
-			_label(actions, budget_hint.replace("，", "，\n"), ALERT, 16)
-		var can_recommend := not party.is_empty() and not party.any(func(member: Dictionary) -> bool:
-			return int(member.injury_days) > 0)
-		var recommendation := ChapterCopy.text("UI.S03.DLG.AUTO_DEPLOY").replace("，", "，\n")
-		_input_action(ChapterCopy.text("UI.S03.BTN.AUTO_DEPLOY"), "tutorial", ["recommend", "CONFIRM"],
-			recommendation, can_recommend)
-		var has_supply := int(view.supply) >= 1
-		var blocker: String = view.preparation.get("deployment_error", "")
-		var recovery_hint := _rescue_team_hint(blocker) if has_records else ""
-		var no_ready_deployment := not party.any(func(member: Dictionary) -> bool:
-			return member.deployed and member.deployable)
-		if not recovery_hint.is_empty():
-			_label(actions, recovery_hint, ALERT, 16)
-		elif (blocker.is_empty() and no_ready_deployment) or (int(view.resources.battle_used) == 0 \
-				and (blocker.begins_with("出征Cost不合法") or blocker == "部署Cost不合法")):
-			blocker = ChapterCopy.text("UI.S03.ERR.DEPLOY_EMPTY")
-			_label(actions, blocker, ALERT, 16)
-		elif not blocker.is_empty():
-			_label(actions, blocker + "。", ALERT, 16)
-		var departure := _input_action("出发 · 消耗 1 补给", "tutorial", _tutorial_departure_args(),
-			_day_consequence(ChapterCopy.text("UI.S03.DLG.DEPART_LOCK")), has_supply and blocker.is_empty())
-		departure.tooltip_text = ChapterCopy.text("UI.S03.TIP.TUT01_ROUTE")
-		if not has_supply:
-			_label(actions, ChapterCopy.text("UI.S03.ERR.SUPPLY_SHORT", [1, int(view.supply)]), ALERT, 16)
-			_buy_supply()
-	if not view.get("chapter", {}).get("archived", false):
+	if not complete:
+		_tutorial_preparation(party, has_records, compact)
+	if not compact and not view.get("chapter", {}).get("archived", false):
 		_rest_action()
-	if not view.get("complete", false):
+	if not compact and not complete:
 		_whistle_section()
 	var treasury: Dictionary = view.get("town_roster", {})
-	_member_actions(view.get("town_deploy_cells", []))
+	var cells: Array = view.get("town_deploy_cells", [])
+	if compact:
+		_compact_town_members(party, cells)
+	else:
+		_member_actions(cells)
 	if not treasury.is_empty():
 		var price := int(treasury.spear_price)
 		_input_action("招募护运枪卫 · %d 铜" % price, "recruit", ["M01"],
@@ -2205,6 +2279,76 @@ func _town_actions() -> void:
 					if member.instance_id == selected_id:
 						_equipment_actions(member)
 						_recovery_actions(member)
+
+
+func _uses_compact_town_roster() -> bool:
+	return _town_full_bleed and town_tab == "roster" and not _last_trip_open and not view.get("complete", false)
+
+
+func _town_preparation_title() -> void:
+	var title := _label(_town_prep_header, "出发前整备", Color.WHITE, 30 if settings["大字"] else 24)
+	title.add_theme_font_override("font", _field_title_font)
+	title.add_theme_color_override("font_shadow_color", Color("0a0806b3"))
+	title.add_theme_constant_override("shadow_offset_y", 2)
+	title.add_theme_constant_override("shadow_outline_size", 4)
+	var ink := ShaderMaterial.new()
+	ink.shader = DialogueInk
+	ink.set_shader_parameter("ink_top", Color("f2e9d6"))
+	ink.set_shader_parameter("ink_bottom", Color("c6b292"))
+	ink.set_shader_parameter("line_height", _field_title_font.get_height(title.get_theme_font_size("font_size")))
+	title.material = ink
+
+
+func _tutorial_preparation(party: Array, has_records: bool, compact: bool) -> void:
+	var budget: Dictionary = view.budget
+	var totals := ChapterCopy.text("UI.S03.HUD.COST_SUMMARY", [int(view.resources.expedition_used), int(budget.expedition),
+		int(view.resources.battle_used), int(budget.battle)])
+	if compact:
+		_label(_town_prep_header, totals, Color("9b9082"), 17 if settings["大字"] else 13)
+	else:
+		_label(actions, totals, MUTED, 16)
+		var selected_budget := _deployment_budget_hint(selected_id)
+		if not selected_budget.is_empty():
+			_label(actions, selected_budget.replace("，", "，\n"), ALERT, 16)
+	var quick: HBoxContainer
+	if compact:
+		quick = HBoxContainer.new()
+		quick.add_theme_constant_override("separation", 6)
+		_town_prep_header.add_child(quick)
+	var can_recommend := not party.is_empty() and not party.any(func(member: Dictionary) -> bool:
+		return int(member.injury_days) > 0)
+	var recommendation := ChapterCopy.text("UI.S03.DLG.AUTO_DEPLOY").replace("，", "，\n")
+	var recommend := _input_action("建议部署" if compact else ChapterCopy.text("UI.S03.BTN.AUTO_DEPLOY"),
+		"tutorial", ["recommend", "CONFIRM"], recommendation, can_recommend, quick)
+	if compact:
+		recommend.tooltip_text = ChapterCopy.text("UI.S03.BTN.AUTO_DEPLOY")
+		_style_town_action(recommend, "TownQuick", 15, 31.0)
+		_style_town_action(_rest_action(quick), "TownQuick", 15, 31.0)
+		_whistle_section(quick)
+	var has_supply := int(view.supply) >= 1
+	var blocker: String = view.preparation.get("deployment_error", "")
+	var recovery_hint := _rescue_team_hint(blocker) if has_records else ""
+	var no_ready_deployment := not party.any(func(member: Dictionary) -> bool:
+		return member.deployed and member.deployable)
+	if (blocker.is_empty() and no_ready_deployment) or (int(view.resources.battle_used) == 0 \
+			and (blocker.begins_with("出征Cost不合法") or blocker == "部署Cost不合法")):
+		blocker = ChapterCopy.text("UI.S03.ERR.DEPLOY_EMPTY")
+	var hint := recovery_hint if not recovery_hint.is_empty() else blocker
+	if not has_supply:
+		hint = ChapterCopy.text("UI.S03.ERR.SUPPLY_SHORT", [1, int(view.supply)])
+		_buy_supply()
+	var departure := _input_action("出发 · 消耗 1 补给", "tutorial", _tutorial_departure_args(),
+		_day_consequence(ChapterCopy.text("UI.S03.DLG.DEPART_LOCK")), has_supply and blocker.is_empty(),
+		_town_departure if compact else null)
+	departure.tooltip_text = hint if not hint.is_empty() else ChapterCopy.text("UI.S03.TIP.TUT01_ROUTE")
+	if compact:
+		_town_departure.show()
+		_style_town_action(departure, "TownDepart", 17, 40.0)
+		var help_text := hint if not hint.is_empty() else "出发后锁定本次阵容与站位。"
+		_label(_town_departure, help_text, Color("bc9882") if not hint.is_empty() else Color("a69682"),
+			15 if settings["大字"] else 12)
+	elif not hint.is_empty():
+		_label(actions, hint, ALERT, 16)
 
 
 func _last_trip_actions(trip: Dictionary) -> void:
@@ -2507,12 +2651,18 @@ func _preview_chapter_book(book: Dictionary) -> void:
 	_archive_page.show_readers(book.get("learners", []), book.get("known", []), settings["大字"])
 
 
-func _whistle_section() -> void:
+func _whistle_section(parent: Container = null) -> void:
 	var whistle: Dictionary = view.get("whistle", {})
 	if whistle.is_empty():
 		return
 	var prompt := "铜哨已领 · 查看委托" if whistle.stage == "done" else "铜哨寄存"
-	_button("收起铜哨委托" if whistle_open else prompt, "whistle-section", _toggle_whistle)
+	var label := ("收起铜哨" if parent != null else "收起铜哨委托") if whistle_open else prompt
+	if parent != null and not whistle_open:
+		label = "铜哨寄存"
+	var shortcut := _button(label, "whistle-section", _toggle_whistle, true, parent)
+	if parent != null:
+		_style_town_action(shortcut, "TownQuick", 15, 31.0)
+		shortcut.tooltip_text = prompt
 	if whistle_open:
 		_whistle_actions(whistle)
 
@@ -2763,9 +2913,10 @@ func _buy_supply() -> void:
 	_input_action("采购 1 份补给 · %d 铜" % price, "buy_supply", ["1"], "支付 %d 铜。" % price, int(view.town_roster.copper) >= price)
 
 
-func _rest_action() -> void:
-	_input_action("休整一日", "rest", ["CONFIRM"],
-		_day_consequence("推进至第 %d 日，结算随队和留城队员的旧伤，并减轻侵蚀。" % (int(view.day) + 1)))
+func _rest_action(parent: Container = null) -> Button:
+	return _input_action("休整一日", "rest", ["CONFIRM"],
+		_day_consequence("推进至第 %d 日，结算随队和留城队员的旧伤，并减轻侵蚀。" % (int(view.day) + 1)),
+		true, parent)
 
 
 func _select_construction(project: String) -> void:
@@ -5053,6 +5204,108 @@ func _member_actions(cells: Array) -> void:
 		_input_action("留城 · " + _name(selected), "squad", [selected_id, "off"])
 
 
+func _compact_town_members(party: Array, cells: Array) -> void:
+	var selected := _selected_town_member(party)
+	var large: bool = settings["大字"]
+	if not selected.is_empty() and not cells.is_empty():
+		_town_selected_deployment(selected, cells)
+	var heading := HBoxContainer.new()
+	heading.add_theme_constant_override("separation", 8)
+	actions.add_child(heading)
+	var name_label := _label(heading, "随队名册", Color("d8cebc"), 21 if large else 16)
+	name_label.add_theme_font_override("font", _field_title_font)
+	name_label.size_flags_horizontal = SIZE_EXPAND_FILL
+	name_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	var hint := _label(heading, "拖到空格上阵或换位", Color("9b9082"), 16 if large else 12)
+	hint.autowrap_mode = TextServer.AUTOWRAP_OFF
+	hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	var roster := VBoxContainer.new()
+	roster.add_theme_constant_override("separation", 0)
+	actions.add_child(roster)
+	for member: Dictionary in party:
+		var id: String = member.instance_id
+		var unit_name := _name(member)
+		var row := TownRosterRow.new()
+		_new_button(unit_name, "member-" + id, _choose_member.bind(id), true, row)
+		roster.add_child(row)
+		row.present(member, unit_name, id == selected_id, large, _field_title_font)
+		row.set_drag_forwarding(board.begin_deployment_drag.bind(id), Callable(), Callable())
+		command_buttons["member-" + id] = row
+	if not selected.is_empty():
+		_equipment_actions(selected)
+		_recovery_actions(selected)
+		_input_action("留城 · " + _name(selected), "squad", [selected_id, "off"])
+
+
+func _selected_town_member(party: Array) -> Dictionary:
+	for member: Dictionary in party:
+		if member.instance_id == selected_id:
+			return member
+	return {}
+
+
+func _sync_town_selection(previous_party: Array) -> void:
+	var current := _selected_town_member(view.get("party", []))
+	if current.is_empty():
+		return
+	var previous := _selected_town_member(previous_party)
+	if [current.deployed, current.position, current.facing] == \
+			[previous.get("deployed"), previous.get("position"), previous.get("facing")]:
+		return
+	selected_cell = Board.cell_index(current.position) if current.deployed else Vector2i(-999, -999)
+	selected_facing = int(current.facing)
+	deployment_cells_open = false
+
+
+func _town_selected_deployment(member: Dictionary, cells: Array) -> void:
+	_town_rule(_town_prep_header)
+	var id: String = member.instance_id
+	var large: bool = settings["大字"]
+	var has_slot := cells.any(func(point): return Board.cell_index(point) == selected_cell)
+	var overview := HBoxContainer.new()
+	overview.add_theme_constant_override("separation", 6)
+	_town_prep_header.add_child(overview)
+	overview.add_child(TownRosterRow.selected_identity(member, _name(member), large, _field_title_font))
+	var position_text := "阵位 %d,%d" % [selected_cell.x, selected_cell.y] if has_slot else "选择阵位"
+	var position_button := _button("收起阵位" if deployment_cells_open else position_text, "deployment-cells",
+		_toggle_deployment_cells, true, overview)
+	_style_town_action(position_button, "TownPosition", 13, 25.0)
+	position_button.size_flags_horizontal = SIZE_SHRINK_END
+	position_button.size_flags_vertical = SIZE_SHRINK_CENTER
+	position_button.tooltip_text = "选择阵位"
+	var edits := HBoxContainer.new()
+	edits.add_theme_constant_override("separation", 6)
+	_town_prep_header.add_child(edits)
+	var rotate := _button("旋转朝向 · %d" % selected_facing if has_slot else "旋转朝向",
+		"facing", _rotate_facing, has_slot, edits)
+	rotate.tooltip_text = "当前朝向 %d" % selected_facing
+	var confirm := _input_action("确认阵位", "place", [id, str(selected_cell.x), str(selected_cell.y),
+		str(selected_facing)], "", has_slot and member.deployable and int(member.injury_days) == 0, edits)
+	var budget_hint := _deployment_budget_hint(id)
+	var reserve := _input_action("撤下" if member.deployed else "加入部署", "deploy",
+		[id, "off" if member.deployed else "on"], "",
+		member.deployed or (member.deployable and int(member.injury_days) == 0 and budget_hint.is_empty()),
+		edits, "member-" + id)
+	reserve.tooltip_text = budget_hint
+	for control in [rotate, confirm, reserve]:
+		_style_town_action(control, "TownPill", 14, 29.0)
+	if not budget_hint.is_empty():
+		_label(_town_prep_header, budget_hint, Color("c8a38b"), 15 if large else 12)
+	_town_rule(_town_prep_header)
+	if deployment_cells_open:
+		_deployment_cell_grid(cells, true)
+
+
+func _town_rule(parent: Container) -> void:
+	var rule := HSeparator.new()
+	var line := StyleBoxLine.new()
+	line.color = Color("a389604d")
+	line.thickness = 1
+	rule.add_theme_stylebox_override("separator", line)
+	parent.add_child(rule)
+
+
 func _deployment_member_button(member: Dictionary) -> void:
 	var id: String = member.instance_id
 	var title := ("◆ " if member.deployed else "◇ ") + _name(member)
@@ -5122,6 +5375,10 @@ func _deployment_cells(id: String, cells: Array) -> void:
 			_input_action("确认阵位", "place", [id, str(selected_cell.x), str(selected_cell.y), str(selected_facing)])
 	if not deployment_cells_open:
 		return
+	_deployment_cell_grid(cells)
+
+
+func _deployment_cell_grid(cells: Array, compact := false) -> void:
 	var grid := GridContainer.new()
 	grid.columns = 3
 	actions.add_child(grid)
@@ -5131,6 +5388,8 @@ func _deployment_cells(id: String, cells: Array) -> void:
 			_board_cell.bind(pos), true, grid)
 		slot.alignment = HORIZONTAL_ALIGNMENT_CENTER
 		slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		if compact:
+			_style_town_action(slot, "TownPill", 13, 27.0)
 
 
 func _summary(archived_trip := {}) -> void:
@@ -5233,14 +5492,17 @@ func _cargo_amounts(rows: Dictionary) -> String:
 
 func _choose_member(id: String) -> void:
 	_book_swap_key = ""
-	selected_id = id
+	var compact := _uses_compact_town_roster()
+	selected_id = "" if compact and selected_id == id else id
 	if _show_deployment():
 		focus_key = "member-" + id
 	selected_cell = Vector2i(-999, -999)
 	deployment_cells_open = false
 	for member in view.get("party", []):
-		if member["instance_id"] == id:
+		if member["instance_id"] == selected_id:
 			selected_facing = int(member["facing"])
+			if compact and member.deployed:
+				selected_cell = Board.cell_index(member.position)
 			break
 	_render()
 
@@ -5254,6 +5516,8 @@ func _toggle_deployment_cells() -> void:
 	deployment_cells_open = not deployment_cells_open
 	focus_key = "deployment-cells"
 	_render()
+	if deployment_cells_open and _uses_compact_town_roster():
+		_action_scroll.set_deferred("scroll_vertical", 0)
 
 
 func _board_cell(cell: Vector2i) -> void:

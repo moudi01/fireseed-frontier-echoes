@@ -254,9 +254,14 @@ func _layout_drawer() -> void:
 	var top := (136.0 if _large else 133.0) * _unit
 	_drawer_rect = Rect2(left, top, width, maxf(0.0, size.y - top - 36.0 * _unit))
 	_place(drawer, _drawer_rect)
-	var fade_start := maxf(0.0, left - 145.0 * _unit)
+	var fade_start := maxf(0.0, left - 36.0 * _unit)
 	_place(_drawer_shade, Rect2(fade_start, 0.0, size.x - fade_start, size.y))
 	_place(_drawer_rule, Rect2(left, top - 30.0 * _unit, width, 33.0 * _unit))
+	var material := _drawer_shade.material as ShaderMaterial
+	material.set_shader_parameter("drawer_size", _drawer_shade.size / _unit)
+	material.set_shader_parameter("feather_width", (left - fade_start) / _unit)
+	var crest := _drawer_rule.position + _drawer_crest_center()
+	material.set_shader_parameter("crest_center", (crest - _drawer_shade.position) / _unit)
 	_drawer_rule.queue_redraw()
 
 
@@ -289,7 +294,11 @@ func _draw_guide_rule() -> void:
 
 
 func _draw_drawer_rule() -> void:
-	_crest(_drawer_rule, Vector2(_drawer_rect.size.x * 0.5, 10.0 * _unit), _drawer_rect.size.x * 0.48)
+	_crest(_drawer_rule, _drawer_crest_center(), _drawer_rect.size.x * 0.48)
+
+
+func _drawer_crest_center() -> Vector2:
+	return Vector2(_drawer_rect.size.x * 0.5, 10.0 * _unit)
 
 
 func _crest(surface: Control, center: Vector2, reach: float) -> void:
