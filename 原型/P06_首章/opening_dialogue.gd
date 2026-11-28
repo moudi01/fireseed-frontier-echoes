@@ -9,6 +9,7 @@ const WARM := Color("ddc5a4")
 const MUTED := Color("b8a48a")
 const METAL := Color("817662")
 const FOCUS_EDGE := Color("d2ad80")
+const NORTH_GATE_LABEL := "暮汀北门"
 
 var buttons: Dictionary = {}
 
@@ -56,6 +57,12 @@ var _heading_rule := Rect2()
 var _footer_caps: Array[Dictionary] = []
 var _last_line: Dictionary = {}
 var _button_roles: Dictionary = {}
+var _cut_from: Dictionary = {}
+var _cut_to: Dictionary = {}
+var _cut_pose: Dictionary = {}
+var _caption_applied_offset := 0.0
+var _heading_reveal := 1.0
+var _gem_glow := 0.0
 
 
 func compose(serif: Font, art: Control) -> void:
@@ -81,7 +88,7 @@ func compose(serif: Font, art: Control) -> void:
 	_footer.draw.connect(_draw_keycaps)
 
 	_chapter = _label(_stage, "序章 · 独返", WARM)
-	_location = _ink_label(_stage, "暮汀北门", Color("f3ead8"), Color("b9a383"))
+	_location = _ink_label(_stage, NORTH_GATE_LABEL, Color("f3ead8"), Color("b9a383"))
 	_portrait_frame = Panel.new()
 	_portrait_frame.mouse_filter = MOUSE_FILTER_IGNORE
 	_portrait_frame.add_theme_stylebox_override("panel", _box(Color("110e0d"), Color("87735b")))
@@ -162,11 +169,8 @@ func present(lines: Array, index: int, portrait: Texture2D, replay: bool, histor
 
 	var have_line := index >= 0 and index < lines.size()
 	var current: Dictionary = lines[index] if have_line else {}
-	_speaker.text = str(current.get("speaker", ""))
-	_body.text = str(current.get("text", ""))
-	if current != _last_line:
-		_body_scroll.scroll_vertical = 0
-		_last_line = current
+	_set_line(current if _cut_from.is_empty() else _cut_line("text_new"))
+	_location.text = _location_of(current if _cut_from.is_empty() else _cut_line("header_new"))
 	_portrait.texture = portrait
 	_portrait_frame.visible = have_line
 	_portrait_frame.queue_redraw()
@@ -207,6 +211,72 @@ func present(lines: Array, index: int, portrait: Texture2D, replay: bool, histor
 			active.append_array([_reopen, _ask, _enter])
 	_update_active_buttons(active)
 	_layout()
+
+
+func begin_cut(previous: Dictionary, next: Dictionary) -> void:
+	_cut_from = previous
+	_cut_to = next
+	_cut_pose = {}
+
+
+func show_cut_pose(pose: Dictionary, finished: bool) -> void:
+	if _cut_from.is_empty():
+		return
+	_cut_pose = pose
+	var line := _cut_line("text_new")
+	var reading_changed := _set_line(line)
+	_location.text = _location_of(_cut_line("header_new"))
+	if finished:
+		_cut_from = {}
+		_cut_to = {}
+		_cut_pose = {}
+	if reading_changed:
+		_layout()
+	else:
+		_apply_cut_style()
+
+
+func _set_line(line: Dictionary) -> bool:
+	if line == _last_line:
+		return false
+	_speaker.text = str(line.get("speaker", ""))
+	_body.text = str(line.get("text", ""))
+	_body_scroll.scroll_vertical = 0
+	_last_line = line
+	return true
+
+
+func _location_of(line: Dictionary) -> String:
+	return str(line.get("location", NORTH_GATE_LABEL))
+
+
+func _cut_line(key: String) -> Dictionary:
+	return _cut_to if _cut_pose.get(key, false) else _cut_from
+
+
+func _apply_cut_style() -> void:
+	var next_offset := float(_cut_pose.get("text_offset", 0.0)) * _unit
+	var opacity := float(_cut_pose.get("text_alpha", 1.0))
+	for entry: Control in [_speaker, _body_scroll, _portrait_frame]:
+		entry.position.y += next_offset - _caption_applied_offset
+		entry.modulate.a = opacity
+	_caption_applied_offset = next_offset
+	var show_replies := _cut_pose.is_empty() or bool(_cut_pose.get("text_new", false))
+	for entry: Button in [_enter, _ask, _reopen]:
+		entry.modulate.a = opacity if show_replies else 0.0
+	var location_changed := not _cut_from.is_empty() and _location_of(_cut_from) != _location_of(_cut_to)
+	_heading_reveal = float(_cut_pose.get("header_reveal", 1.0)) if location_changed else 1.0
+	_location.modulate.a = float(_cut_pose.get("header_alpha", 1.0)) if location_changed else 1.0
+	_location.scale.x = lerpf(0.92, 1.0, _heading_reveal)
+	_gem_glow = float(_cut_pose.get("gem", 0.0))
+	_etching.queue_redraw()
+
+
+func _gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed \
+			and _stage.visible and not _history.visible:
+		action_requested.emit("dialogue-background")
+		accept_event()
 
 
 func _update_active_buttons(active: Array[Button]) -> void:
@@ -337,6 +407,7 @@ func _layout_reader() -> void:
 	_place(_portrait, Rect2(Vector2.ONE * (3.0 * _unit), Vector2.ONE * (portrait_side - 6.0 * _unit)))
 	_place(_speaker, Rect2(text_left, _reader_top + 9.0 * _unit, text_width, 54.0 * _unit))
 	_place(_body_scroll, Rect2(text_left, body_top, text_width, actions_top - body_top))
+	_caption_applied_offset = 0.0
 
 	var action_cursor := right - 32.0 * _unit
 	for entry: Button in [_next, _enter, _ask, _reopen]:
@@ -348,6 +419,7 @@ func _layout_reader() -> void:
 		_place(entry, Rect2(action_cursor, actions_top + 3.0 * _unit, width, 46.0 * _unit))
 		action_cursor -= 10.0 * _unit
 	_layout_footer(footer_top)
+	_apply_cut_style()
 
 
 func _layout_footer(top: float) -> void:
@@ -404,7 +476,9 @@ func _draw_etching() -> void:
 
 func _draw_heading_rule() -> void:
 	var from := _heading_rule.position
-	var length := _heading_rule.size.x * 0.88
+	if _heading_reveal <= 0.01:
+		return
+	var length := _heading_rule.size.x * 0.88 * _heading_reveal
 	_metal_taper(_etching, from, from + Vector2(length, 0), METAL.darkened(0.18))
 	_etching.draw_polyline(PackedVector2Array([from, from + Vector2(10, 2) * _unit,
 		from + Vector2(19, 8) * _unit, from + Vector2(37, 5) * _unit,
@@ -431,7 +505,8 @@ func _draw_reader_rule() -> void:
 			center + Vector2(side * 7.0, 12.0) * _unit, center + Vector2(side * 20.0, 6.0) * _unit,
 			center + Vector2(side * 28.0, 5.0) * _unit]), Color("60594e"), maxf(1.0, _unit), true)
 	_diamond(_etching, center + Vector2(0.0, 3.0 * _unit), 12.0 * _unit, Color("3b201a"), Color("382922"))
-	_diamond(_etching, center + Vector2(0.0, 3.0 * _unit), 8.6 * _unit, Color("a94635"), Color("ce7051"))
+	_diamond(_etching, center + Vector2(0.0, 3.0 * _unit), 8.6 * _unit * (1.0 + 0.10 * _gem_glow),
+		Color("a94635").lerp(Color("ed8455"), _gem_glow), Color("ce7051").lerp(Color("f3b174"), _gem_glow))
 
 
 func _draw_intro_rule() -> void:

@@ -23,6 +23,7 @@ const ArchivePage = preload("res://archive_page.gd")
 const MemoryPauseCard = preload("res://memory_pause_card.gd")
 const OpeningArt = preload("res://opening_art.gd")
 const OpeningDialogue := preload("res://opening_dialogue.gd")
+const SceneTransition := preload("res://scene_transition.gd")
 const SearchChart = preload("res://search_chart.gd")
 const CombatTile = preload("res://combat_tile.gd")
 const CombatLog = preload("res://combat_log.gd")
@@ -183,6 +184,8 @@ var _opening_intro_active := false
 var _opening_intro_finished := false
 var _opening_history_open := false
 var _opening_seen := 0
+var _opening_cut_kind := SceneTransition.Kind.EMBER
+var _opening_cut_sound_played := false
 var _opening_full_bleed := false
 var _opening_restore_aspect := Window.CONTENT_SCALE_ASPECT_KEEP
 var _search_chart: SearchChart
@@ -503,7 +506,7 @@ func _build() -> void:
 	board.add_child(_archive_page)
 	_archive_page.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_opening_art = OpeningArt.new()
-	_opening_art.mouse_filter = Control.MOUSE_FILTER_STOP
+	_opening_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_opening_art.hide()
 	board.add_child(_opening_art)
 	_opening_art.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -1689,6 +1692,7 @@ func _show_opening_layer() -> void:
 		_opening_dialogue.compose(_field_title_font, _opening_art)
 		_opening_dialogue.action_requested.connect(_opening_action)
 		_opening_dialogue.focus_changed.connect(_on_opening_focus)
+		_opening_art.cut_pose.connect(_on_opening_cut_pose)
 	if not _opening_full_bleed:
 		var window := get_window()
 		_opening_restore_aspect = window.content_scale_aspect
@@ -1729,6 +1733,7 @@ func _render_opening(lines: Array) -> void:
 	_show_opening_layer()
 	caption_index = clampi(caption_index, 0, lines.size() - 1)
 	_opening_seen = maxi(_opening_seen, caption_index)
+	_opening_art.set_motion(settings["低动态"], settings_open or _opening_history_open)
 	_opening_art.present(str(lines[caption_index].get("id", "TD001")))
 	_opening_dialogue.present(lines, caption_index, null, captions_open,
 		_opening_history_open, _opening_seen, settings["大字"])
@@ -1758,6 +1763,10 @@ func _on_opening_focus(key: String) -> void:
 
 
 func _opening_action(key: String) -> void:
+	if _opening_art.is_cutting() and (key in ["opening-reopen-record", "opening-ask"]
+			or (key == "opening" and not captions_open and caption_index == view.get("opening_lines", []).size() - 1)):
+		_opening_art.finish_cut()
+		return
 	match key:
 		"intro-continue":
 			_finish_opening_intro()
@@ -1765,11 +1774,14 @@ func _opening_action(key: String) -> void:
 			_turn_caption(1)
 		"subtitle-prev":
 			_turn_caption(-1)
+		"dialogue-background":
+			_advance_opening()
 		"opening", "opening-skip":
 			_open_town()
 		"opening-reopen-record", "opening-ask":
 			_open_town(true)
 		"opening-history", "opening-history-close":
+			_opening_art.finish_cut()
 			_opening_history_open = key == "opening-history"
 			focus_key = "opening-history-close" if _opening_history_open else "opening-history"
 			_render()
@@ -1778,12 +1790,52 @@ func _opening_action(key: String) -> void:
 
 
 func _turn_caption(offset: int) -> void:
-	var last: int = view.get("opening_lines", []).size() - 1
+	if _opening_art.is_cutting():
+		_opening_art.finish_cut()
+		return
+	var lines: Array = view.get("opening_lines", [])
+	var last := lines.size() - 1
 	if last < 0:
 		return
-	caption_index = clampi(caption_index + offset, 0, last)
+	var next_index := clampi(caption_index + offset, 0, last)
+	if next_index == caption_index:
+		return
+	var previous := _opening_art.snapshot()
+	var from: Dictionary = lines[caption_index]
+	var target: Dictionary = lines[next_index]
+	_opening_cut_kind = _scene_cut_kind(target)
+	_opening_cut_sound_played = false
+	_opening_dialogue.begin_cut(from, target)
+	caption_index = next_index
 	focus_key = "subtitle-next" if caption_index < last else ("opening" if captions_open else "opening-reopen-record")
 	_render()
+	_opening_art.start_cut(previous, _opening_cut_kind)
+
+
+func _scene_cut_kind(line: Dictionary) -> int:
+	var fallback := "ink" if line.get("id") == "TD002" else "ember"
+	match line.get("scene_cut", fallback):
+		"ink": return SceneTransition.Kind.INK
+		"flash": return SceneTransition.Kind.FLASH
+	return SceneTransition.Kind.EMBER
+
+
+func _advance_opening() -> void:
+	if _opening_art.is_cutting():
+		_opening_art.finish_cut()
+	elif command_buttons.has("subtitle-next"):
+		_turn_caption(1)
+	elif captions_open:
+		_open_town()
+
+
+func _on_opening_cut_pose(pose: Dictionary, finished: bool) -> void:
+	_opening_dialogue.show_cut_pose(pose, finished)
+	if pose.get("play_cue", false) and not _opening_cut_sound_played:
+		_opening_cut_sound_played = true
+		if _window_allows_playback():
+			_configure_soundscape(true)
+			_soundscape.ui("scene_ink" if _opening_cut_kind == SceneTransition.Kind.INK else "scene_flash")
 
 
 func _build_town_tabs() -> void:
@@ -5195,6 +5247,8 @@ func _present_settings(can_replay: bool) -> void:
 func _show_settings() -> void:
 	if settings_open:
 		return
+	if _opening_full_bleed:
+		_opening_art.finish_cut()
 	settings_open = true
 	_settings_focus_entered = false
 	focus_key = "volume"
@@ -5322,7 +5376,8 @@ func _input(event: InputEvent) -> void:
 			return
 	if event is InputEventKey and event.is_echo() and (event.is_action("ui_accept") or event.is_action("ui_cancel")):
 		get_viewport().set_input_as_handled()
-	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.double_click:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.double_click \
+			and (not _opening_full_bleed or settings_open):
 		get_viewport().set_input_as_handled()
 
 
@@ -5344,10 +5399,7 @@ func _handle_opening_key(event: InputEventKey) -> bool:
 			_turn_caption(-1)
 		return true
 	if event.keycode == KEY_SPACE:
-		if command_buttons.has("subtitle-next"):
-			_turn_caption(1)
-		elif captions_open:
-			_open_town()
+		_advance_opening()
 		return true
 	return false
 

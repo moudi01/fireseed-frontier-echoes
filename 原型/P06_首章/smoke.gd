@@ -621,6 +621,9 @@ func _measure_opening_cuts() -> bool:
 		Input.flush_buffered_events()
 		var dispatched := Time.get_ticks_usec()
 		await RenderingServer.frame_post_draw
+		if not await _wait_for_opening_cut():
+			return false
+		await RenderingServer.frame_post_draw
 		var displayed := Time.get_ticks_usec()
 		var cue: String = app.view.opening_lines[target].id
 		if app._opening_art._cue != cue or not app.subtitles.text.contains(app.view.opening_lines[target].text) \
@@ -632,6 +635,13 @@ func _measure_opening_cuts() -> bool:
 		current = target
 	side_checks["opening_cuts"] = cuts
 	return true
+
+
+func _wait_for_opening_cut() -> bool:
+	if await _wait_until(func(): return not app._opening_art.is_cutting(), 1600):
+		return true
+	failure = "Opening transition did not settle"
+	return false
 
 
 func _check_commission_receipt() -> void:
@@ -654,14 +664,15 @@ func _check_commission_receipt() -> void:
 				failure = "The north-gate shot did not load its painted plate"
 				return
 			if index == 1:
-				if not await _press("subtitle-prev") or app._opening_art._cue != "TD001" or app._opening_art._plate != plate:
+				if not await _press("subtitle-prev") or not await _wait_for_opening_cut() \
+						or app._opening_art._cue != "TD001" or app._opening_art._plate != plate:
 					failure = "Returning to the wide shot lost its place or reloaded the same plate"
 					return
-				if not await _press("subtitle-next") or app._opening_art._cue != "TD002":
+				if not await _press("subtitle-next") or not await _wait_for_opening_cut() or app._opening_art._cue != "TD002":
 					failure = "Returning to the arrival shot did not restore its line"
 					return
 			await _capture("north-gate-" + cues[index])
-			if index < cues.size() - 1 and not await _press("subtitle-next"):
+			if index < cues.size() - 1 and (not await _press("subtitle-next") or not await _wait_for_opening_cut()):
 				return
 		if not ["opening-reopen-record", "opening-ask", "opening"].all(
 				func(control: String) -> bool: return app.command_buttons.has(control)):
