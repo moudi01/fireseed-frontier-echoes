@@ -39,6 +39,9 @@ const FortressKit = preload("res://fortress_kit.gd")
 signal explore_pose(center: Vector2)
 signal explore_arrived
 
+const COMMANDER_EXPLORE_MODEL := "res://assets/heroes/H07_Runtime.glb"
+const COMMANDER_DEDICATED_MODEL := "res://assets/commander/Commander_Runtime.glb"
+const COMMANDER_EXPLORE_ID := "__explore_commander__"
 const MODEL_PATH := Profiles.SHIELD_MODEL
 const ADO_PATH := Profiles.ADO_MODEL
 const FORTRESS := Profiles.FORTRESS
@@ -133,7 +136,8 @@ var _explore_active := false
 var _explore_tween: Tween
 var _explore_track := PackedVector2Array()
 var _explore_travel := 0.0
-var _explore_order: Array[String] = []
+var _explore_axis := Vector2.ZERO
+var explore_commander_asset := ""
 var _explore_facing := 0
 var _explore_scale := 1.0
 var _explore_origin := Vector2.ZERO
@@ -149,6 +153,10 @@ static func project_ground(point: Vector2, sideways: bool) -> Vector2:
 		return point
 	var turned := point.rotated(SIDE_TURN)
 	return Vector2(turned.x, turned.y * sin(SIDE_PITCH))
+
+
+static func project_axial(q: float, r: float, sideways := true) -> Vector2:
+	return project_ground(Vector2(sqrt(3.0) * (q + r * 0.5), 1.5 * r), sideways)
 
 
 static func unit_scale(sideways: bool) -> float:
@@ -402,7 +410,9 @@ func set_scenery(placements: Dictionary) -> void:
 			continue
 		if not scenery.has(id):
 			var part: Node3D
-			if row.asset.begins_with("fortress-") or row.asset.begins_with("town-"):
+			if row.asset == "explore-material-cache":
+				part = _explore_material_cache()
+			elif row.asset.begins_with("fortress-") or row.asset.begins_with("town-"):
 				part = FortressKit.piece(row.asset)
 			elif MirrorCourtKit.supports(row.asset):
 				part = MirrorCourtKit.piece(row.asset)
@@ -433,6 +443,35 @@ func set_scenery(placements: Dictionary) -> void:
 	if changed:
 		audit.scenery_updates += 1
 	_update_scene_visibility(changed)
+
+
+func _explore_material_cache() -> Node3D:
+	var crate := Node3D.new()
+	var tones := {}
+	for ink: String in ["6d5036", "93704a", "413e35", "b38b50"]:
+		var material := StandardMaterial3D.new()
+		material.albedo_color = Color(ink)
+		material.roughness = 0.9
+		tones[ink] = material
+	var parts := [
+		[Vector3(0, .27, 0), Vector3(1.20, .54, .78), "6d5036"],
+		[Vector3(0, .56, 0), Vector3(1.23, .10, .80), "93704a"],
+		[Vector3(0, .13, .40), Vector3(1.18, .065, .045), "93704a"],
+		[Vector3(0, .39, .40), Vector3(1.18, .061, .045), "93704a"],
+		[Vector3(0, .48, .423), Vector3(.13, .13, .045), "b38b50"],
+	]
+	for x: float in [-0.43, 0.43]:
+		parts.append([Vector3(x, .33, .414), Vector3(.092, .59, .045), "413e35"])
+		parts.append([Vector3(x, .624, 0), Vector3(.092, .037, .81), "413e35"])
+	for part: Array in parts:
+		var plank := BoxMesh.new()
+		plank.size = part[1]
+		plank.material = tones[part[2]]
+		var model_part := MeshInstance3D.new()
+		model_part.position = part[0]
+		model_part.mesh = plank
+		crate.add_child(model_part)
+	return crate
 
 
 func _update_scene_visibility(redraw: bool) -> void:
@@ -900,7 +939,8 @@ func clear_explore_party() -> void:
 	if is_instance_valid(_explore_tween):
 		_explore_tween.kill()
 	_explore_tween = null
-	_explore_order.clear()
+	explore_commander_asset = ""
+	_explore_axis = Vector2.ZERO
 	_explore_track.clear()
 	_explore_active = false
 	_keep_actors([])
@@ -915,39 +955,51 @@ func set_explore_camera(center: Vector2, scale_at: float) -> void:
 		_schedule_board_draw()
 
 
-func apply_explore_party(party: Array, position: Vector2, facing: int, path: PackedVector2Array,
-		scale_at: float, origin: Vector2, animate: bool) -> void:
+func apply_explore(position: Vector2, facing: int, path: PackedVector2Array,
+		scale_at: float, origin: Vector2, animate: bool, axis: Vector2) -> void:
 	var entering := not _explore_active
 	if entering:
 		clear_battle()
+		_keep_actors([])
 		_explore_active = true
 	_explore_facing = facing
 	_explore_scale = scale_at
 	_explore_origin = origin
-	_explore_order.clear()
-	var available: Array = party.filter(func(row: Dictionary) -> bool:
-		return int(row.get("hp", 0)) > 0)
-	for deployed: bool in [true, false]:
-		for member: Dictionary in available:
-			if _explore_order.size() == 3:
-				break
-			if bool(member.get("deployed", false)) != deployed:
-				continue
-			var id: String = member.instance_id
-			_explore_order.append(id)
-			if is_ready and warmup_pawn == null and not actors.has(id) and _supports_deployment(member.unit_id):
-				_update_actor({"id": id, "kind": member.unit_id, "side": "player",
-					"pos": [0, 0], "facing": facing, "hp": member.hp}, true, true)
-	_keep_actors(_explore_order)
+	if is_ready and warmup_pawn == null and not actors.has(COMMANDER_EXPLORE_ID):
+		_attach_explore_commander()
 	if entering or _explore_track.is_empty() or (reduced and explore_walking()):
+		_explore_axis = Vector2.ZERO
 		_set_explore_track(PackedVector2Array([position]))
-	elif animate and path.size() >= 2 and not reduced:
-		_set_explore_track(path)
+	elif animate and path.size() >= 2:
+		_explore_axis = axis
+		_set_explore_track(PackedVector2Array([position]) if reduced else path)
 	elif not explore_walking() and not _explore_track[-1].is_equal_approx(position):
+		_explore_axis = Vector2.ZERO
 		_set_explore_track(PackedVector2Array([position]))
 	else:
 		_sample_explore_track(_explore_travel)
 	_update_scene_visibility(true)
+
+
+func _attach_explore_commander() -> void:
+	var profile: Dictionary = Profiles.entries["H07"]
+	for path: String in [COMMANDER_DEDICATED_MODEL, COMMANDER_EXPLORE_MODEL]:
+		if not ResourceLoader.exists(path, "PackedScene"):
+			continue
+		var source := _load_scene(path)
+		if source == null:
+			continue
+		var pawn := Hero.new()
+		if not pawn.assemble_hero(source, null, "H07", profile):
+			pawn.free()
+			continue
+		viewport_3d.add_child(pawn)
+		pawn.scale = Vector3.ONE * 1.12
+		pawn.snap(_world(_explore_origin), _facing(_explore_facing), false, reduced)
+		actors[COMMANDER_EXPLORE_ID] = {"node": pawn, "row": {"id": COMMANDER_EXPLORE_ID,
+			"kind": "H07", "side": "player", "pos": [0, 0], "facing": _explore_facing, "hp": 1}}
+		explore_commander_asset = path
+		return
 
 
 func _set_explore_track(track: PackedVector2Array) -> void:
@@ -967,39 +1019,29 @@ func _set_explore_track(track: PackedVector2Array) -> void:
 
 func _sample_explore_track(progress: float) -> void:
 	_explore_travel = progress
-	var walking := explore_walking()
-	for index in _explore_order.size():
-		var id := _explore_order[index]
-		if not actors.has(id):
-			continue
-		var pawn: Node3D = actors[id].node
-		var following := progress - 0.44 * index
-		var foot := _explore_track_point(following)
-		var direction := _explore_track_direction(following)
+	var foot := explore_ground_foot()
+	var pawn: Hero = actors.get(COMMANDER_EXPLORE_ID, {}).get("node")
+	if pawn != null:
+		var direction := _explore_track_direction(progress).normalized()
+		if not _explore_axis.is_zero_approx():
+			direction = direction.lerp(_explore_axis, 0.86).normalized()
 		var yaw := _yaw(_ground_x * direction.x + _ground_y * direction.y)
 		pawn.position = _world(_explore_origin + foot * _explore_scale)
 		pawn.destination = pawn.position
 		pawn.heading = yaw
-		pawn.rotation.y = lerp_angle(pawn.rotation.y, yaw, 0.38) if walking else yaw
-		if walking:
-			var clip: String = Profiles.entries[actors[id].row.kind].get("clips", {}).get("travel", "")
-			clip = "board/" + clip
-			if pawn.player.has_animation(clip) and (not pawn.player.is_playing() or pawn.player.current_animation != clip):
+		pawn.rotation.y = lerp_angle(pawn.rotation.y, yaw, 0.26) if _explore_track.size() > 1 else yaw
+		if explore_walking():
+			var clip := "board/" + pawn.move_clip
+			if pawn.player.current_animation != clip or not pawn.player.is_playing():
 				pawn.player.play(clip, 0.10, 1.65)
-	explore_pose.emit(_explore_track_point(progress))
+	explore_pose.emit(foot)
 
 
-func explore_ground_foot(index: int) -> Vector2:
-	return _explore_track_point(_explore_travel - 0.44 * index)
-
-
-func _explore_track_point(progress: float) -> Vector2:
-	if progress < 0.0:
-		return _explore_track[0] + _explore_track_direction(0.0) * progress
-	if _explore_track.size() == 1:
-		return _explore_track[0]
-	var segment := mini(floori(progress), _explore_track.size() - 2)
-	return _explore_track[segment].lerp(_explore_track[segment + 1], progress - segment)
+func explore_ground_foot() -> Vector2:
+	if _explore_track.size() <= 1:
+		return Vector2.ZERO if _explore_track.is_empty() else _explore_track[0]
+	var segment := mini(floori(_explore_travel), _explore_track.size() - 2)
+	return _explore_track[segment].lerp(_explore_track[segment + 1], _explore_travel - segment)
 
 
 func _explore_track_direction(progress: float) -> Vector2:
@@ -1011,10 +1053,12 @@ func _explore_track_direction(progress: float) -> Vector2:
 
 func _finish_explore_track() -> void:
 	_explore_tween = null
-	for id in _explore_order:
-		if actors.has(id):
-			var pawn: Node3D = actors[id].node
-			pawn.snap(pawn.position, pawn.heading, false, reduced)
+	var pawn: Hero = actors.get(COMMANDER_EXPLORE_ID, {}).get("node")
+	if pawn != null:
+		if reduced:
+			pawn.snap(pawn.position, pawn.heading, false, true)
+		else:
+			pawn.player.play(pawn.guard_clip, 0.10)
 	_schedule_board_draw()
 	explore_arrived.emit()
 

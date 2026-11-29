@@ -155,7 +155,7 @@ const EXPLORE_SURFACE := preload("res://explore_terrain.gdshader")
 const EXPLORE_PAINT := "res://assets/gray_oak/approach_ink_field.png"
 const EXPLORE_LANDMARKS := {
 	"I": "SM_RG01_PatrolStone.glb", "A": "SM_Fence_TiltedEnd.glb",
-	"B_MATERIAL": "SM_RG01_PatrolStone.glb", "G": "SM_Root_Forked.glb", "X": "SM_RG01_PatrolStone.glb",
+	"B_MATERIAL": "explore-material-cache", "G": "SM_Root_Forked.glb", "X": "SM_RG01_PatrolStone.glb",
 }
 const EXPLORE_GROUND := {
 	"GROUND": Color("826747"), "SHALLOW_WATER": Color("365455"),
@@ -183,7 +183,13 @@ var _explore_click := false
 var _explore_pointer := Vector2.ZERO
 var _explore_pointer_inside := false
 var _explore_surface: ShaderMaterial
+var _soil_brush: GradientTexture2D
 var _forest_brush: GradientTexture2D
+var _foot_brush: GradientTexture2D
+var _explore_fringe: Array[Vector2] = []
+var _explore_fog: Array[Vector2] = []
+var _explore_trees: Array[Dictionary] = []
+var _explore_next_axis := Vector2.ZERO
 var _lantern_brush: GradientTexture2D
 
 var _route_input := false
@@ -295,7 +301,9 @@ func _ready() -> void:
 	stage.geometry_ready.connect(_queue_geometry_refresh)
 	stage.explore_pose.connect(_update_explore_camera)
 	stage.explore_arrived.connect(func() -> void: explore_arrived.emit())
-	_forest_brush = _explore_radial(Color("101f18dd"), Color("101f1800"))
+	_soil_brush = _explore_radial(Color.WHITE, Color("ffffff00"), true)
+	_foot_brush = _explore_radial(Color("17150ed4"), Color("17150e00"))
+	_forest_brush = _explore_radial(Color("14251cd6"), Color("14251c00"))
 	_lantern_brush = _explore_radial(Color("efab5852"), Color("efab5800"))
 	set_process(false)
 	_unit_labels = Node2D.new()
@@ -412,6 +420,10 @@ func _refresh() -> void:
 		_explore_region = ""
 		_explore_rows.clear()
 		_explore_cells.clear()
+		_explore_fringe.clear()
+		_explore_fog.clear()
+		_explore_trees.clear()
+		_explore_next_axis = Vector2.ZERO
 		_explore_marks.clear()
 		_terrain.material = null
 		_clear_explore_hover()
@@ -604,6 +616,7 @@ func _refresh_explore(field: Dictionary) -> void:
 		_explore_cells.clear()
 		for row: Dictionary in rows:
 			_explore_cells[Vector2i(int(row.q), int(row.r))] = row
+		_rebuild_explore_fringe()
 		_explore_hover_dirty = true
 	if animate:
 		_explore_hover_dirty = true
@@ -614,8 +627,9 @@ func _refresh_explore(field: Dictionary) -> void:
 	for cell: Array in field.get("last_walk", []):
 		path.append(_grid(float(cell[0]), float(cell[1])))
 	stage.set_geometry({}, _scale, true)
-	stage.apply_explore_party(slice.get("party", []), here, int(field.get("facing", 0)),
-		path, _scale, _explore_origin, animate)
+	stage.apply_explore(here, int(field.get("facing", 0)), path, _scale, _explore_origin, animate, _explore_next_axis)
+	if animate:
+		_explore_next_axis = Vector2.ZERO
 	stage.set_scenery(_explore_scenery())
 	_sync_unit_markers()
 	_update_explore_camera(_explore_lead)
@@ -666,13 +680,16 @@ func _explore_scenery() -> Dictionary:
 			asset = "SM_RG01_PatrolStone.glb"
 		var at := _explore_origin + _grid(entry.position[0], entry.position[1]) * _scale
 		# Set the prop on the far edge of its hex so the party can approach the marker.
-		props[entry.id] = _field_prop(asset, at + Vector2(0.0, -0.27) * _scale, 0.24, 0.88)
+		var offset := Vector2(0.34, -0.29) if asset == "explore-material-cache" else Vector2(0.0, -0.27)
+		props[entry.id] = _field_prop(asset, at + offset * _scale, 0.24, 0.88)
 	return props
 
 
-func _explore_radial(center: Color, edge: Color) -> GradientTexture2D:
+func _explore_radial(center: Color, edge: Color, joined := false) -> GradientTexture2D:
 	var stops := Gradient.new()
-	stops.colors = PackedColorArray([center, edge])
+	stops.offsets = PackedFloat32Array([0.0, 0.58, 0.82, 1.0] if joined else [0.0, 0.37, 0.72, 1.0])
+	stops.colors = PackedColorArray([center, center.lerp(edge, 0.03 if joined else 0.16),
+		center.lerp(edge, 0.51 if joined else 0.66), edge])
 	var brush := GradientTexture2D.new()
 	brush.gradient = stops
 	brush.width = 64
@@ -683,114 +700,188 @@ func _explore_radial(center: Color, edge: Color) -> GradientTexture2D:
 	return brush
 
 
-func _draw_explore_ground() -> void:
-	var screen := Rect2(Vector2.ZERO, size)
-	_terrain.draw_rect(screen, Color("1c2821"))
-	var edge := screen.grow(_scale * 2.5)
+func _rebuild_explore_fringe() -> void:
+	_explore_fringe.clear()
+	_explore_fog.clear()
+	_explore_trees.clear()
+	var fog_edges := {}
+	var canopies := {}
 	for cell: Vector2i in _explore_cells:
 		var row: Dictionary = _explore_cells[cell]
-		var at := _grid(cell.x, cell.y) * _scale + _center
-		if not edge.has_point(at):
+		if not row.visible or not row.walkable:
 			continue
-		var known: bool = row.visible
-		var noise := float(posmod(cell.x * 127 + cell.y * 197, 29)) / 29.0
-		var tint: Color = EXPLORE_GROUND.get(row.terrain_id, Color("716449"))
-		tint = tint.lerp(Color("bea475"), noise * 0.12)
-		if not known:
-			tint = tint.lerp(Color("21332b"), 0.77)
-		if _explore_lit.has(cell):
-			tint = tint.lerp(Color("c98f4b"), 0.31)
-		var outline := _hex(at, _scale * 1.01)
-		_terrain.draw_colored_polygon(outline, tint)
-		outline.append(outline[0])
-		_terrain.draw_polyline(outline, Color("241c15", 0.29 if known else 0.23), 1.2, true)
-		if known:
-			_explore_ground_marks(row, at, noise)
-	# World-anchored foliage softens the grid perimeter without hiding legal ground.
-	var border := {}
-	for cell: Vector2i in _explore_cells:
-		if not _explore_cells[cell].visible or not edge.has_point(_explore_point(cell)):
-			continue
+		var base := _grid(cell.x, cell.y)
 		for offset: Vector2i in HEX_NEIGHBORS:
 			var beside := cell + offset
-			if not _explore_cells.get(beside, {}).get("visible", false):
-				border[beside] = _explore_point(beside)
-	var trees: Array[Vector2] = []
-	for cell: Vector2i in border:
-		var at: Vector2 = border[cell]
-		_terrain.draw_texture_rect(_forest_brush, Rect2(at - _scale * Vector2(1.60, 1.10),
-			_scale * Vector2(3.20, 2.20)), false)
-		if not _explore_cells.has(cell) and posmod(cell.x * 7 + cell.y * 11, 5) <= 2:
-			var variation := Vector2(float(posmod(cell.x * 19 + cell.y, 13)) - 6.0, float(posmod(cell.y * 3, 14)) - 7.0)
-			trees.append(at + variation * (_scale * 0.05) + Vector2(0, _scale * 0.28))
-	trees.sort_custom(func(a: Vector2, b: Vector2) -> bool: return a.y < b.y)
-	for at: Vector2 in trees:
-		_draw_forest_silhouette(at, fposmod((at.x - _center.x) / 57.0, 1.0))
+			var edge: Dictionary = _explore_cells.get(beside, {})
+			var outward := _grid(offset.x, offset.y)
+			if edge.get("walkable", false):
+				if not edge.visible:
+					fog_edges[beside] = base + outward * 0.64
+				continue
+			var noise := _explore_noise(Vector2(beside))
+			_explore_fringe.append(base + outward * (0.55 + 0.10 * noise)
+				+ outward.orthogonal() * (noise - 0.48) * 0.32)
+			# Push the downhill trunks farther out so their crowns leave the lane readable.
+			var stem := cell + (3 if outward.y > 0.1 else 2) * offset
+			if not canopies.has(stem) and not _explore_cells.get(stem, {}).get("walkable", false) \
+					and _explore_noise(Vector2(stem)) > 0.49:
+				canopies[stem] = {"foot": _grid(stem.x, stem.y) + Vector2((noise - 0.5) * 0.88, (noise - 0.45) * 0.37),
+					"noise": noise}
+	_explore_fog.assign(fog_edges.values())
+	_explore_trees.assign(canopies.values())
+	_explore_trees.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.foot.y < b.foot.y)
+
+
+static func _explore_noise(p: Vector2) -> float:
+	return fposmod(sin(p.dot(Vector2(13.137, 71.731))) * 43758.5453, 1.0)
+
+
+func _draw_explore_ground() -> void:
+	var screen := Rect2(Vector2.ZERO, size)
+	_terrain.draw_rect(screen, Color("19251d"))
+	var area := screen.grow(_scale * 3.4)
+	for on_screen: bool in [false, true]:
+		for cell: Vector2i in _explore_cells:
+			var row: Dictionary = _explore_cells[cell]
+			if bool(row.visible) != on_screen:
+				continue
+			var at := _explore_point(cell)
+			if not area.has_point(at):
+				continue
+			var noise := _explore_noise(Vector2(cell))
+			var tint: Color = EXPLORE_GROUND.get(row.terrain_id, Color("766750"))
+			if not row.walkable:
+				tint = Color("344234").lerp(tint, 0.43)
+			tint = tint.lerp(Color("a69364"), noise * 0.07)
+			if _explore_lit.has(cell):
+				tint = tint.lerp(Color("ca8e4a"), 0.30)
+			var shaping := Vector2((noise - 0.5) * 0.24, (noise - 0.5) * 0.15)
+			var feather := Vector2(1.31 + 0.11 * noise, 0.94 + 0.11 * noise)
+			if on_screen:
+				_explore_stain(_terrain, _soil_brush, at + shaping * _scale, feather * _scale, tint)
+			elif row.walkable:
+				_explore_stain(_terrain, _soil_brush, at, feather * 1.27 * _scale,
+					Color(tint.lerp(Color("25382b"), 0.72), 0.66))
+
+	for point: Vector2 in _explore_fringe:
+		var at := point * _scale + _center
+		if area.has_point(at):
+			_draw_explore_shoulder(at, _explore_noise(point))
+	for cell: Vector2i in _explore_cells:
+		var row: Dictionary = _explore_cells[cell]
+		var at := _explore_point(cell)
+		if row.visible and area.has_point(at):
+			_explore_ground_marks(row, at, _explore_noise(Vector2(cell)))
+	for point: Vector2 in _explore_fog:
+		var at := point * _scale + _center
+		if area.has_point(at):
+			_explore_stain(_terrain, _forest_brush, at, Vector2(2.65, 1.52) * _scale, Color("deebdb88"))
+	_draw_explore_canopies(_terrain, false)
 	for entry: Dictionary in map_data.get("objects", []):
 		if entry.get("lamp") is Dictionary and entry.get("visible", false):
-			var glow := _point(entry.position)
-			_terrain.draw_texture_rect(_lantern_brush, Rect2(glow - _scale * Vector2(3.0, 1.9),
-				_scale * Vector2(6.0, 3.8)), false)
+			_explore_stain(_terrain, _lantern_brush, _point(entry.position), Vector2(3.0, 1.9) * _scale)
+
+
+func _explore_stain(canvas: CanvasItem, brush: Texture2D, at: Vector2, radii: Vector2, tint := Color.WHITE) -> void:
+	canvas.draw_texture_rect(brush, Rect2(at - radii, radii * 2.0), false, tint)
+
+
+func _draw_explore_shoulder(at: Vector2, noise: float) -> void:
+	var px := _scale
+	_explore_stain(_terrain, _soil_brush, at, Vector2(0.73, 0.46) * px,
+		Color("3e4f37c8").lerp(Color("666044ca"), noise))
+	for index in 4:
+		var p := at + Vector2((fposmod(noise * 3.17 + index * 0.619, 1.0) - 0.5) * 0.93,
+			(fposmod(noise * 8.1 + index * 0.412, 1.0) - 0.42) * 0.34) * px
+		var lift := (0.06 + 0.14 * fposmod(noise + index * 0.37, 1.0)) * px
+		_terrain.draw_line(p, p + Vector2(-lift * 0.47, -lift), Color("9b916071"), 1.1, true)
+		if index % 2 == 0:
+			_explore_stain(_terrain, _soil_brush, p, Vector2(0.12, 0.051) * px, Color("afa27b80"))
+	if noise > 0.53:
+		var twig := PackedVector2Array([at + Vector2(-0.28, 0.09) * px, at + Vector2(0.09, -0.04) * px,
+			at + Vector2(0.28, -0.08) * px])
+		_terrain.draw_polyline(twig, Color("483b2b96"), 1.6, true)
 
 
 func _explore_ground_marks(row: Dictionary, at: Vector2, noise: float) -> void:
 	var px := _scale
+	var displaced := at + Vector2(noise - 0.55, 0.42 - noise * 0.69) * px * 0.53
 	if row.terrain_id == "SHALLOW_WATER":
 		for index in 3:
-			var start := at + Vector2(noise * 0.30 - 0.42, (index - 1) * 0.16) * px
+			var start := displaced + Vector2(noise * 0.30 - 0.42, (index - 1) * 0.16) * px
 			_terrain.draw_line(start, start + Vector2(0.27 + noise * 0.43, 0) * px, Color("92b2a157"), 1.15, true)
 	elif row.terrain_id in ["LOW_OBSTACLE", "HIGH_OBSTACLE"]:
-		var height := 0.63 if row.terrain_id == "HIGH_OBSTACLE" else 0.30
-		var rock := PackedVector2Array([at + Vector2(-0.50, 0.12) * px, at + Vector2(-0.26, -height) * px,
-			at + Vector2(0.29, -height * 0.77) * px, at + Vector2(0.57, 0.17) * px,
-			at + Vector2(0.10, 0.30) * px])
-		_terrain.draw_colored_polygon(rock, Color("393c30"))
-		_terrain.draw_polyline(rock, Color("9281699b"), 1.25, true)
+		if noise < 0.58:
+			return
+		var height := 0.38 if row.terrain_id == "HIGH_OBSTACLE" else 0.21
+		var rock := PackedVector2Array([Vector2(-0.30, 0.11), Vector2(-0.54, -0.09), Vector2(-0.14, -height),
+			Vector2(0.23, -height * 0.78), Vector2(0.47, 0.02), Vector2(0.18, 0.21)])
+		for index in rock.size():
+			rock[index] = displaced + rock[index] * px * (0.83 + 0.35 * noise)
+		_terrain.draw_colored_polygon(rock, Color("424638a8"))
+		_terrain.draw_colored_polygon(PackedVector2Array([rock[0], rock[1], rock[2], rock[3], displaced]),
+			Color("82836a72"))
 	else:
 		for index in 4:
-			var jitter := Vector2(fmod(noise + index * 0.617, 1.0) - 0.5,
-				fmod(noise * 0.55 + index * 0.37, 1.0) - 0.5)
-			var start := at + jitter * px
-			_terrain.draw_line(start, start + Vector2(0.10 + noise * 0.10, -0.035) * px, Color("3a30264d"), 1.3, true)
-		if noise > 0.70:
-			var base := at + Vector2(-0.50, 0.09) * px
-			for index in 4:
-				_terrain.draw_line(base, base + Vector2((index - 1.5) * 0.068, -0.18 + 0.03 * index) * px,
-					Color("343b2ca3"), 1.6, true)
+			var jitter := Vector2(fposmod(noise + index * 0.618, 1.0) - 0.5,
+				fposmod(noise * 0.55 + index * 0.37, 1.0) - 0.5)
+			var point := displaced + jitter * px
+			var leaf := Vector2(0.03 + noise * 0.05, 0.018) * px
+			_explore_stain(_terrain, _soil_brush, point, leaf,
+				Color("64554099") if index % 2 == 0 else Color("c2aa7579"))
+		if noise > 0.63:
+			_draw_explore_shoulder(displaced + Vector2(0.0, px * 0.21), noise)
 
 
-func _draw_forest_silhouette(at: Vector2, noise: float) -> void:
-	var tree_height := _scale * (2.2 + noise * 1.3)
-	var lean := Vector2((noise - 0.52) * -0.25, 0.0) * tree_height
-	_terrain.draw_texture_rect(_forest_brush, Rect2(at - Vector2(0.57, 0.26) * tree_height,
-		Vector2(1.05, 0.53) * tree_height), false)
+func _draw_explore_canopies(canvas: CanvasItem, foreground: bool) -> void:
+	var area := Rect2(Vector2.ZERO, size).grow(_scale * 4.0)
+	var foot := _explore_lead * _scale + _center
+	var body := Rect2(foot - Vector2(0.33, 1.53) * _scale, Vector2(0.66, 1.62) * _scale)
+	for tree: Dictionary in _explore_trees:
+		var at: Vector2 = tree.foot * _scale + _center
+		if not area.has_point(at) or (at.y > foot.y + _scale * 0.25) != foreground:
+			continue
+		var noise: float = tree.noise
+		var height := _scale * (2.32 + noise * 1.18)
+		var canopy := Rect2(at - Vector2(0.69, 1.04) * height, Vector2(1.38, 1.10) * height)
+		var fade := 0.45 if foreground and canopy.intersects(body) else 1.0
+		_draw_forest_silhouette(canvas, at, height, noise, fade)
+
+
+func _draw_forest_silhouette(canvas: CanvasItem, at: Vector2, height: float, noise: float, alpha: float) -> void:
+	var lean := Vector2((noise - 0.52) * -0.27, 0.0) * height
+	_explore_stain(canvas, _forest_brush, at, Vector2(0.72, 0.29) * height, Color(1, 1, 1, alpha))
 	var trunk := PackedVector2Array([at + Vector2(-7, 3), at + Vector2(-3, -20),
-		at + Vector2(-0.04, -0.77) * tree_height + lean,
-		at + Vector2(0.03, -0.78) * tree_height + lean, at + Vector2(6, -16), at + Vector2(17, 5)])
-	_terrain.draw_colored_polygon(trunk, Color("3b362b"))
-	_terrain.draw_line(at + Vector2(-2, 3), at + Vector2(-0.02, -0.67) * tree_height + lean,
-		Color("8f6e4245"), 2.0, true)
-	for layered in 3:
+		at + Vector2(-0.04, -0.77) * height + lean, at + Vector2(0.03, -0.78) * height + lean,
+		at + Vector2(6, -16), at + Vector2(17, 5)])
+	canvas.draw_colored_polygon(trunk, Color(Color("3b382a"), alpha))
+	canvas.draw_line(at + Vector2(-2, 3), at + Vector2(-0.02, -0.67) * height + lean,
+		Color(Color("85704a"), alpha * 0.52), 2.0, true)
+	# Three overlapping paint layers preserve the requested opacity for the whole crown.
+	var crown_alpha := 1.0 - pow(1.0 - alpha, 1.0 / 3.0)
+	for layer in 3:
 		var crown := PackedVector2Array()
-		var spread := 0.78 - layered * 0.14
-		var lift := Vector2(0.08 * (layered - 1), -0.12 - 0.055 * layered) * tree_height
+		var spread := 0.77 - layer * 0.135
+		var lift := Vector2(0.08 * (layer - 1) + noise * 0.12, -0.14 - 0.062 * layer) * height
 		for vertex: Vector2 in GRAY_OAK_SILHOUETTE:
-			crown.append(at + Vector2(vertex.x * spread, vertex.y * spread) * tree_height + lift + lean)
-		var color := Color("25352b").lerp(Color("49513a"), float(layered) * (0.19 + noise * 0.07))
-		_terrain.draw_colored_polygon(crown, color)
-		if layered > 0:
-			_terrain.draw_polyline(crown.slice(5, 14), Color("93936339"), 1.4, true)
+			crown.append(at + Vector2(vertex.x * spread, vertex.y * spread) * height + lift + lean)
+		var tint := Color("26362c").lerp(Color("696b46"), (0.07 + noise * 0.16) + layer * 0.13)
+		canvas.draw_colored_polygon(crown, Color(tint, crown_alpha))
+		_explore_stain(canvas, _soil_brush,
+			at + Vector2(-0.16, -0.59 - 0.067 * layer) * height + lift * 0.43 + lean,
+			Vector2(0.32, 0.16) * height * spread, Color(tint.lightened(0.18), 0.26 * alpha))
 
 
 func _draw_explore_path() -> void:
-	var count: int = stage._explore_order.size()
-	for index in count:
-		var foot: Vector2 = stage.explore_ground_foot(index) * _scale + _center
-		draw_set_transform(foot, 0.0, Vector2(1.0, 0.48))
-		draw_circle(Vector2.ZERO, _scale * (0.31 if index == 0 else 0.24), Color("211c14a3"), true, -1, true)
-		draw_set_transform(Vector2.ZERO)
-		if not stage.actors.has(stage._explore_order[index]):
-			draw_circle(foot - Vector2(0, _scale * 0.22), _scale * 0.17, Color("b29b73"), true, -1, true)
+	var foot := _explore_lead * _scale + _center
+	_explore_stain(self, _foot_brush, foot + Vector2(0.0, 2.0), Vector2(0.42, 0.21) * _scale)
+	draw_set_transform(foot, 0.0, Vector2(1.0, 0.53))
+	draw_circle(Vector2.ZERO, _scale * 0.35, Color("f4ce883c"), false, 3.0, true)
+	draw_circle(Vector2.ZERO, _scale * 0.35, Color("f4d395a6"), false, 1.2, true)
+	draw_set_transform(Vector2.ZERO)
+	if not stage.actors.has(ShieldStage.COMMANDER_EXPLORE_ID):
+		draw_circle(foot - Vector2(0, _scale * 0.19), _scale * 0.15, Color("ddc18c"), true, -1, true)
 	if _explore_trail.size() < 2:
 		return
 	for index in range(1, _explore_trail.size()):
@@ -822,7 +913,8 @@ func _draw_explore_landmarks() -> void:
 			title += " · %d 格" % distance
 		var warm := Color("ffdda6") if can_use else Color("c2b49a")
 		var mark_size := Vector2(ui.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x + 22.0, 30.0)
-		var mark := Rect2((here - Vector2(mark_size.x * 0.5, _scale * 1.05 + mark_size.y)).round(), mark_size)
+		var height := 1.77 if here.distance_to(_explore_lead * _scale + _center) < _scale * 1.70 else 1.05
+		var mark := Rect2((here - Vector2(mark_size.x * 0.5, _scale * height + mark_size.y)).round(), mark_size)
 		_overlay.draw_rect(mark, Color("261b12f5") if _explore_hover_site == entry.id else Color("18130edc"))
 		_overlay.draw_rect(mark, Color("bc8d57") if can_use else Color("695847"), false, 1.0)
 		_overlay.draw_line(Vector2(mark.get_center().x, mark.end.y), here - Vector2(0, 9), Color(warm, 0.36), 1.0, true)
@@ -917,18 +1009,33 @@ func _explore_point(cell: Vector2i) -> Vector2:
 	return _grid(cell.x, cell.y) * _scale + _center
 
 
-func explore_step(direction: Vector2) -> Vector2i:
+func explore_player_world_x() -> float:
+	var position: Array = map_data.get("position", [0, 0])
+	return _grid(position[0], position[1]).x
+
+
+func set_explore_step_axis(axis: Vector2) -> void:
+	_explore_next_axis = axis
+
+
+func explore_step(direction: Vector2, anchor_x := NAN) -> Vector2i:
 	var here := cell_index(map_data.position)
 	var best := NO_CELL
-	var score := 0.40
+	var best_alignment := -1.0
+	var best_error := INF
+	var vertical := absf(direction.x) < 0.1 and absf(direction.y) > 0.5 and not is_nan(anchor_x)
 	for offset: Vector2i in HEX_NEIGHBORS:
 		var target := here + offset
 		if not _explore_cells.get(target, {}).get("walkable", false):
 			continue
 		var alignment := _grid(offset.x, offset.y).normalized().dot(direction)
-		if alignment > score:
+		if alignment <= 0.4:
+			continue
+		var error := absf(_grid(target.x, target.y).x - anchor_x) if vertical else 0.0
+		if error < best_error - 0.0001 or (is_equal_approx(error, best_error) and alignment > best_alignment):
 			best = target
-			score = alignment
+			best_alignment = alignment
+			best_error = error
 	return best
 
 
@@ -1216,7 +1323,7 @@ func _field_prop(asset: String, pixel: Vector2, yaw: float, visual_scale := 1.0,
 
 
 func _grid(q: float, r: float) -> Vector2:
-	return ShieldStage.project_ground(Vector2(1.73205 * (q + r / 2.0), 1.5 * r), _sideways)
+	return ShieldStage.project_axial(q, r, _sideways)
 
 
 func _point(value: Array) -> Vector2:
@@ -1571,6 +1678,7 @@ func _draw() -> void:
 
 func _draw_overlay() -> void:
 	if _explore_walk_mode:
+		_draw_explore_canopies(_overlay, true)
 		_draw_explore_landmarks()
 		return
 	_draw_danger_ranges(_overlay, true)

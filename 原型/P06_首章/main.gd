@@ -102,6 +102,9 @@ var _explore_queue := ""
 var _explore_queued_site := ""
 var _explore_queued_cell := Vector2i(999, 999)
 var _explore_held: Array[int] = []
+var _explore_vertical_anchor_x := NAN
+var _explore_tap_direction := Vector2.ZERO
+var _explore_tap_anchor := NAN
 var _explore_aspect: Window.ContentScaleAspect
 var _town_ui: TownPresentation
 var _town_event: TownEventDialogue
@@ -1604,7 +1607,9 @@ func _render() -> void:
 			and snapshot is Dictionary and snapshot.get("finished", false) and not _show_deployment() \
 			and not chapter_history_open and not remembrance_history_open and not books_open and not _overlook_open \
 			and view.get("town_memory", {}).is_empty()
-		if show_finished and phase != "TOWN":
+		var spatial_field: bool = phase == "EXPLORE" and model.get("map") is Dictionary \
+			and str(model.map.get("version", "")).begins_with("SPACE-")
+		if show_finished and phase != "TOWN" and not spatial_field:
 			_finished_battle(snapshot)
 		if phase == "TOWN":
 			_town_actions()
@@ -1973,6 +1978,7 @@ func _mount_explore(active: bool) -> void:
 			_explore_ui.compose(_field_title_font, ui_font)
 			_explore_ui.action_requested.connect(_explore_hud_action)
 			_explore_ui.route_requested.connect(_request_explore_shortcut)
+			board.stage.explore_pose.connect(_explore_ui.follow_commander)
 		_explore_aspect = get_window().content_scale_aspect
 		get_window().content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
 		board.reparent(_explore_ui.world, false)
@@ -1980,7 +1986,6 @@ func _mount_explore(active: bool) -> void:
 		_side_panel.reparent(_explore_ui.drawer, false)
 		_side_panel.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 		_subtitle_row.reparent(_explore_ui.narrative_slot, false)
-		notice.reparent(_explore_ui.notice_slot, false)
 		_receipt_plate.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 		_receipt_text.add_theme_color_override("font_color", INK)
 		_frame.hide()
@@ -1990,14 +1995,13 @@ func _mount_explore(active: bool) -> void:
 		_explore_waiting_site = ""
 		_explore_queue = ""
 		_explore_contact_wait = false
-		_explore_held.clear()
+		_reset_explore_input()
 		board.set_explore_mode(false, false)
 		board.reparent(_map_column, false)
 		_map_column.move_child(board, 0)
 		_side_panel.reparent(_body, false)
 		_side_panel.add_theme_stylebox_override("panel", _field_panel if _field_style else _standard_panel)
 		_subtitle_row.reparent(_frame_stack, false)
-		notice.reparent(_frame_stack, false)
 		_receipt_plate.add_theme_stylebox_override("panel", _field_receipt_style)
 		_receipt_text.add_theme_color_override("font_color", MUTED)
 		for button in [dialogue_next, dialogue_skip]:
@@ -2007,6 +2011,7 @@ func _mount_explore(active: bool) -> void:
 			button.custom_minimum_size.y = 0
 		get_window().content_scale_aspect = _explore_aspect
 		_explore_ui.show_panel("", "", true)
+		_explore_ui.present_toast("")
 		_explore_ui.hide()
 		_frame.show()
 
@@ -2040,8 +2045,8 @@ func _present_explore(confirming: bool) -> void:
 	if not panel.is_empty() and panel not in ["map", "confirm"]:
 		_fit_explore_drawer.call_deferred(panel)
 	var show_docks := panel != "map" and not settings_open and not confirming
-	_explore_ui.show_docks(_subtitle_row.visible and show_docks,
-		notice.visible and not notice.text.strip_edges().is_empty() and show_docks)
+	_explore_ui.show_docks(_subtitle_row.visible and show_docks)
+	_explore_ui.present_toast(notice.text if show_docks else "")
 	for button in [dialogue_next, dialogue_skip]:
 		_style_town_action(button, "TownQuick", 15, 30)
 		button.size_flags_horizontal = SIZE_SHRINK_END
@@ -2070,6 +2075,7 @@ func _explore_hud_action(key: String) -> void:
 		return
 	if not _explore_controls_available():
 		return
+	_dismiss_explore_notice()
 	if key == "settings":
 		_show_settings()
 		return
@@ -2077,7 +2083,7 @@ func _explore_hud_action(key: String) -> void:
 		"explore-goal": "goal", "explore-map": "map", "explore-menu": "menu"}.get(key, "")
 	_explore_panel = "" if mode == _explore_panel else mode
 	_explore_queue = ""
-	_explore_held.clear()
+	_reset_explore_input()
 	field_items_open = _explore_panel == "items"
 	if not field_items_open:
 		pouch_item = ""
@@ -2098,13 +2104,17 @@ func _explore_panel_actions() -> void:
 				_input_action("使用额外救护 · 剩余 %d 份" % int(view.medical), "medical", [],
 					"消耗 1 份随队救护，恢复受伤的站立队员。")
 		"team":
-			for member: Dictionary in view.get("party", []):
-				_label(actions, "%s   ·   HP %d/%d   ·   Cost %d" % [_name(member), int(member.hp), int(member.max_hp), int(member.cost)], INK, 16)
+			_explore_roster_cards()
 			_town_rule(actions)
 			_plan_actions()
 			_field_equipment()
 			_field_skill_books()
 		"log":
+			var snapshot: Variant = view.get("battle_view")
+			var recent_battle: bool = snapshot is Dictionary and snapshot.get("finished", false)
+			if recent_battle:
+				_finished_battle(snapshot)
+				_town_rule(actions)
 			var active: Variant = model.get("active")
 			if active is Dictionary and active.get("line") is Dictionary:
 				_label(actions, str(active.line.text), INK, 16)
@@ -2118,13 +2128,10 @@ func _explore_panel_actions() -> void:
 				for index in range(history.size() - 1, maxi(-1, history.size() - 13), -1):
 					var entry: Dictionary = history[index]
 					_label(actions, "第 %d 日 · %s" % [int(entry.day), str(entry.title)], MUTED, 16)
-			elif not active is Dictionary and trip.is_empty():
+			elif not recent_battle and not active is Dictionary and trip.is_empty():
 				_label(actions, "本次行军暂无已记录内容。", MUTED, 16)
 		"goal":
 			_label(actions, _explore_goal_text().trim_suffix("  ▸"), GOLD, 18)
-			var goal := _chapter_goal_text()
-			if not goal.is_empty():
-				_label(actions, goal, INK, 16)
 			if view.get("tutorial_area", false):
 				_label(actions, ChapterCopy.text("UI.S04.HUD.TUT01_GUIDE"), MUTED, 16)
 			var contract: Dictionary = view.get("material_goal", {})
@@ -2133,6 +2140,27 @@ func _explore_panel_actions() -> void:
 		"menu":
 			_button("继续行军", "explore-resume", _explore_hud_action.bind("explore-close"))
 			_button("返回主菜单", "return-menu", _return_to_menu)
+
+
+func _explore_roster_cards() -> void:
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.size_flags_horizontal = SIZE_EXPAND_FILL
+	grid.add_theme_constant_override("h_separation", 8)
+	grid.add_theme_constant_override("v_separation", 6)
+	actions.add_child(grid)
+	for member: Dictionary in view.get("party", []):
+		var row := TownRosterRow.new()
+		grid.add_child(row)
+		row.present(member, _name(member), false, settings["大字"], ui_font)
+		row.focus_mode = FOCUS_NONE
+		row.mouse_default_cursor_shape = CURSOR_ARROW
+		row.mouse_filter = MOUSE_FILTER_PASS
+
+
+func _dismiss_explore_notice() -> void:
+	notice.text = ""
+	_explore_ui.present_toast("")
 
 
 func _explore_has_site_panel() -> bool:
@@ -2159,7 +2187,7 @@ func _request_explore_interaction(site: String) -> void:
 		_explore_queue = "<interact>"
 		return
 	if _explore_is_site_target(site):
-		_explore_held.clear()
+		_reset_explore_input()
 		if site == view.get("site"):
 			_open_explore_site_panel()
 		else:
@@ -2182,19 +2210,22 @@ func _open_explore_site_panel() -> void:
 		notice.text = "这里暂时没有可处理的事项。"
 		_render()
 		return
+	_dismiss_explore_notice()
 	_explore_panel = "site"
-	_explore_held.clear()
+	_reset_explore_input()
 	focus_key = "explore-close"
 	_render()
 
 
-func _request_explore_walk(cell: Vector2i) -> void:
+func _request_explore_walk(cell: Vector2i, axis := Vector2.ZERO) -> void:
 	if not _explore_controls_available() or not _explore_panel.is_empty() or cell == Board.NO_CELL:
 		return
+	_dismiss_explore_notice()
 	if client.busy or board.stage.explore_walking():
 		_explore_queued_cell = cell
 		_explore_queue = "<walk>"
 	elif board.explore_path_to(cell).size() >= 2:
+		board.set_explore_step_axis(axis)
 		client.submit("walkto", [str(cell.x), str(cell.y)])
 
 
@@ -2204,7 +2235,9 @@ func _request_explore_shortcut(site: String) -> void:
 		return
 	_explore_panel = ""
 	_explore_queue = ""
-	_explore_held.clear()
+	_reset_explore_input()
+	_dismiss_explore_notice()
+	board.set_explore_step_axis(Vector2.ZERO)
 	# Shortcuts follow the route command, including its automatic encounter stop.
 	_explore_waiting_site = site
 	board.prepare_field_art(site)
@@ -2222,12 +2255,13 @@ func _finish_explore_request() -> void:
 			and not client.blocked and not settings["低动态"] and map.get("last_walk", []).size() >= 2 \
 			and int(map.get("steps", 0)) > int(board.map_data.get("steps", 0)):
 		_explore_contact_wait = true
-		_explore_held.clear()
+		_reset_explore_input()
 		_explore_queue = ""
 		board.set_explore_mode(true, false)
 		board.present_contact_approach(map)
 		return
 	if not site.is_empty() and view.get("site") == site and _explore_has_site_panel():
+		_dismiss_explore_notice()
 		_explore_panel = "site"
 
 
@@ -2276,8 +2310,44 @@ func _drive_explore_walk() -> void:
 		_request_explore_walk(_explore_queued_cell)
 	elif queued == "<interact>":
 		_request_explore_interaction(_explore_queued_site)
-	elif not _explore_held.is_empty():
-		_request_explore_walk(board.explore_step(EXPLORE_KEYS[_explore_held[-1]]))
+	else:
+		var direction := _explore_input_direction()
+		var anchor := _explore_vertical_anchor_x
+		if direction.is_zero_approx() and _explore_held.is_empty():
+			direction = _explore_tap_direction
+			anchor = _explore_tap_anchor
+		_explore_tap_direction = Vector2.ZERO
+		if not direction.is_zero_approx():
+			var axis := direction if _explore_is_vertical(direction) else Vector2.ZERO
+			_request_explore_walk(board.explore_step(direction, anchor), axis)
+
+
+func _explore_input_direction() -> Vector2:
+	var keys := {}
+	for key: int in _explore_held:
+		keys[EXPLORE_KEYS[key]] = true
+	var direction := Vector2.ZERO
+	for axis: Vector2 in keys:
+		direction += axis
+	return direction.normalized()
+
+
+func _explore_is_vertical(direction: Vector2) -> bool:
+	return absf(direction.x) < 0.1 and absf(direction.y) > 0.5
+
+
+func _refresh_explore_axis(previous: Vector2, direction: Vector2) -> void:
+	if not _explore_is_vertical(direction):
+		_explore_vertical_anchor_x = NAN
+	elif not _explore_is_vertical(previous) or previous.y * direction.y < 0 or is_nan(_explore_vertical_anchor_x):
+		_explore_vertical_anchor_x = board.explore_player_world_x()
+
+
+func _reset_explore_input() -> void:
+	_explore_held.clear()
+	_explore_tap_direction = Vector2.ZERO
+	_explore_tap_anchor = NAN
+	_explore_vertical_anchor_x = NAN
 
 
 func _handle_explore_key(event: InputEventKey) -> bool:
@@ -2285,16 +2355,23 @@ func _handle_explore_key(event: InputEventKey) -> bool:
 		return false
 	var key := int(event.physical_keycode if event.physical_keycode != 0 else event.keycode)
 	if EXPLORE_KEYS.has(key):
+		var previous := _explore_input_direction()
 		if not event.pressed:
 			_explore_held.erase(key)
+			var held := _explore_input_direction()
+			_refresh_explore_axis(previous, held)
+			if not held.is_zero_approx():
+				_drive_explore_walk.call_deferred()
 			return _explore_panel.is_empty()
 		if not _explore_controls_available() or not _explore_panel.is_empty():
 			return false
-		if not event.is_echo():
-			_explore_held.erase(key)
+		if not event.is_echo() and not _explore_held.has(key):
 			_explore_held.append(key)
-			if not client.busy and not board.stage.explore_walking():
-				_drive_explore_walk()
+			var direction := _explore_input_direction()
+			_refresh_explore_axis(previous, direction)
+			_explore_tap_direction = direction
+			_explore_tap_anchor = _explore_vertical_anchor_x
+			_drive_explore_walk.call_deferred()
 		return true
 	if key == KEY_M and _explore_controls_available():
 		if event.pressed and not event.is_echo() and not client.busy:
@@ -2527,7 +2604,7 @@ func _render_subtitle() -> void:
 	else:
 		active = model.get("active")
 		if active is Dictionary and (active.get("id") == "opening" or chapter_history_open or remembrance_history_open \
-				or _town_event_active() or _is_town_event_receipt(active)):
+				or _town_event_active() or _is_town_event_receipt(active) or _is_explore_material_receipt(active)):
 			active = null
 		if active is Dictionary:
 			line = active["line"]
@@ -2570,6 +2647,12 @@ func _render_subtitle() -> void:
 	subtitles.text = _memory_reply if show_memory_reply else (
 		progress + "%s   %s" % [line.speaker, line.text] if line is Dictionary and not is_receipt else "")
 	subtitles.visible = not subtitles.text.is_empty()
+
+
+func _is_explore_material_receipt(active: Dictionary) -> bool:
+	var id: String = active.get("id", "")
+	return _explore_walk_mode and id.begins_with("trip-") and id.ends_with("-materials") \
+		and int(active.get("line_count", 0)) == 1 and active.get("line", {}).get("receipt", false)
 
 
 func _advance_dialogue(action: String) -> void:
@@ -4478,7 +4561,8 @@ func _consumables_actions(town: bool) -> void:
 	if town:
 		_town_consumables(bag, slots, reserved, items)
 		return
-	_label(actions, "随身道具", GOLD, 24)
+	if not _explore_walk_mode:
+		_label(actions, "随身道具", GOLD, 24)
 	_label(actions, "携行占用 %d/4 · 准备占位 %d" % [slots, reserved], INK, 17)
 	if slots >= 4:
 		_label(actions, "携行袋已满。", MUTED, 16)
@@ -5100,7 +5184,7 @@ func _explore_actions() -> void:
 	var scouting: Dictionary = view.get("scouting", {})
 	var return_to_overlook: bool = site == "X" and int(scouting.get("battles", 0)) == 2 \
 		and not scouting.observed and "G" in route.get("neighbors", [])
-	if not scouting.is_empty():
+	if not scouting.is_empty() and (not _explore_walk_mode or return_to_overlook):
 		var guide := ChapterCopy.text("UI.S04.HUD.TUT01_GUIDE")
 		if scouting.ready:
 			guide = "两战已胜，远眺已记录。可前往归路。"
@@ -5163,7 +5247,8 @@ func _explore_actions() -> void:
 	_letter_field_actions(letters)
 	for case: Dictionary in view.get("protection_cases", {}).get("field", []):
 		_protection_field_actions(case)
-	_field_book_spoils()
+	if not _explore_walk_mode or not view.get("field_book_rewards", {}).get("offer", {}).is_empty():
+		_field_book_spoils()
 	_field_handbook_event()
 	for task in view.get("book_research", []):
 		if int(task.pending) > 0:
@@ -5507,7 +5592,12 @@ func _site_actions(site: String) -> void:
 					_input_action("请求支援 · " + _name(member), "tutorial", ["support", member["instance_id"]], "为此队员确认本次支援。")
 			_input_action("放弃支援", "tutorial", ["support", "PASS"], "结束本站的支援选择。")
 		"B_MATERIAL":
-			_input_action(ChapterCopy.text("UI.S04.BTN.NODE_INTERACT"), "tutorial", ["materials"], "确认领取材料匣中的物资。")
+			if _explore_walk_mode:
+				_label(actions, "材料可以暂留原处。在本区域内可随时折返领取。", INK, 17)
+			var take := _input_action(ChapterCopy.text("UI.S04.BTN.NODE_INTERACT"), "tutorial", ["materials"],
+				"确认领取材料匣中的物资。")
+			if _explore_walk_mode:
+				_style_town_action(take, "TownDepart", 16, 36.0)
 			_input_action("放弃材料", "tutorial", ["materials", "PASS"], "结束本站的材料选择。")
 		"D":
 			if _explore_walk_mode:
@@ -5743,7 +5833,7 @@ func _sync_window_minimize() -> void:
 
 func _suspend_window_input() -> void:
 	_battle_timer.stop()
-	_explore_held.clear()
+	_reset_explore_input()
 	board.cancel_deployment_drag()
 	_configure_soundscape(false)
 	audio.stop()
@@ -5905,7 +5995,7 @@ func _finished_battle(snapshot: Dictionary) -> void:
 	_button("收起战报" if _battle_log_open else "查看战报", "battle-log", _toggle_battle_log)
 	if _battle_log_open:
 		var log := CombatLog.new()
-		log.divider = Color("3d5654")
+		log.divider = Color("8f704c") if _explore_walk_mode else Color("3d5654")
 		actions.add_child(log)
 		log.update_entries(_combat_log(snapshot), 20 if settings["大字"] else 16)
 

@@ -3,6 +3,7 @@ extends Control
 signal action_requested(key: String)
 signal route_requested(site: String)
 
+const StageGeometry := preload("res://shield_stage.gd")
 const SHADE := preload("res://town_hud_shade.gdshader")
 const INK := preload("res://dialogue_ink.gdshader")
 const GOLD := Color("e6c599")
@@ -33,6 +34,7 @@ var _blocker: ColorRect
 var _panel: Panel
 var _sheet: ColorRect
 var _panel_title: Label
+var _panel_rule: ColorRect
 var _close: Button
 var _map_body: Control
 var _map_art: Texture2D
@@ -50,6 +52,11 @@ var _unit := 1.0
 var _drawer_tween: Tween
 var _drawer_progress := 0.0
 var _body_height := 0.0
+var _closing_panel := ""
+var _radar_center := Vector2.INF
+var _toast_label: Label
+var _toast_tween: Tween
+var _toast_source := ""
 
 
 func compose(serif: Font, sans: Font) -> void:
@@ -73,6 +80,11 @@ func compose(serif: Font, sans: Font) -> void:
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_goal = _button(self, "explore-goal", "")
 	_goal.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	for state: String in ["normal", "hover", "pressed", "focus", "disabled", "hover_pressed"]:
+		var style := _goal.get_theme_stylebox(state).duplicate() as StyleBox
+		style.set_content_margin(SIDE_LEFT, 14.0)
+		style.set_content_margin(SIDE_RIGHT, 14.0)
+		_goal.add_theme_stylebox_override(state, style)
 	_goal.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_menu = HBoxContainer.new()
 	_menu.mouse_filter = MOUSE_FILTER_IGNORE
@@ -90,6 +102,7 @@ func compose(serif: Font, sans: Font) -> void:
 	_mini.add_child(small_plate)
 	small_plate.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_small_map = _region(_mini)
+	_small_map.clip_contents = true
 	_small_map.draw.connect(_paint_atlas.bind(_small_map, false))
 	_small_map.resized.connect(_small_map.queue_redraw)
 	_map_toggle = _button(_mini, "explore-map", "[M] 展开")
@@ -117,6 +130,10 @@ func compose(serif: Font, sans: Font) -> void:
 	_sheet = _wash(_panel, 2)
 	_sheet.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_panel_title = _label(_panel, "", GOLD, true)
+	_panel_rule = ColorRect.new()
+	_panel_rule.color = Color("b18b566b")
+	_panel_rule.mouse_filter = MOUSE_FILTER_IGNORE
+	_panel.add_child(_panel_rule)
 	_close = _button(_panel, "explore-close", "×")
 	drawer = _region(_panel)
 	drawer.clip_contents = true
@@ -130,6 +147,8 @@ func compose(serif: Font, sans: Font) -> void:
 	_map_body.mouse_exited.connect(_clear_map_hover)
 	narrative_slot = _floating_slot()
 	notice_slot = _floating_slot()
+	_toast_label = _label(notice_slot, "", PAPER)
+	_toast_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	narrative_slot.minimum_size_changed.connect(_layout_docks, CONNECT_DEFERRED)
 	notice_slot.minimum_size_changed.connect(_layout_docks, CONNECT_DEFERRED)
 	resized.connect(_layout)
@@ -235,7 +254,12 @@ func show_panel(mode: String, title: String, immediate := false, body_height := 
 	resize_content(body_height)
 	if mode == _modal and not immediate:
 		return
+	_closing_panel = _modal
 	_modal = mode
+	_map_sites.clear()
+	_mini.visible = mode != "map"
+	if not mode.is_empty():
+		hide_toast()
 	_clear_map_hover()
 	_blocker.visible = not mode.is_empty()
 	drawer.visible = not mode.is_empty() and mode != "map"
@@ -259,10 +283,43 @@ func resize_content(height: float) -> void:
 		_apply_panel(_drawer_progress)
 
 
-func show_docks(narrative: bool, status: bool) -> void:
+func show_docks(narrative: bool) -> void:
 	narrative_slot.visible = narrative
-	notice_slot.visible = status
 	_layout_docks()
+
+
+func present_toast(message: String) -> void:
+	var clean := message.strip_edges()
+	if clean == _toast_source:
+		return
+	_toast_source = clean
+	hide_toast()
+	if clean.is_empty():
+		return
+	_toast_label.text = clean
+	notice_slot.modulate.a = 1.0
+	notice_slot.show()
+	_layout_docks()
+	_toast_tween = create_tween()
+	_toast_tween.tween_interval(3.0)
+	if not _reduced:
+		_toast_tween.tween_property(notice_slot, "modulate:a", 0.0, 0.25)
+	_toast_tween.tween_callback(notice_slot.hide)
+
+
+func hide_toast() -> void:
+	if is_instance_valid(_toast_tween):
+		_toast_tween.kill()
+	_toast_tween = null
+	notice_slot.hide()
+
+
+func follow_commander(position: Vector2) -> void:
+	_radar_center = position
+	if _small_map.is_visible_in_tree():
+		_small_map.queue_redraw()
+	if _map_body.is_visible_in_tree():
+		_map_body.queue_redraw()
 
 
 func _toggle_small_map() -> void:
@@ -297,7 +354,9 @@ func _layout() -> void:
 	_location.add_theme_font_size_override("font_size", title_px)
 	_location.material.set_shader_parameter("line_height", _serif.get_height(title_px))
 	_place(_location, Rect2(edge, top - 4.0, size.x * 0.43, 50.0 * _unit))
-	_place(_goal, Rect2(edge, top + 53.0 * _unit, minf(424.0 * _unit, size.x * 0.45), 35.0 * _unit))
+	var goal_px := _goal.get_theme_font_size("font_size")
+	var goal_text := _sans.get_string_size(_goal.text, HORIZONTAL_ALIGNMENT_LEFT, -1, goal_px).x
+	_place(_goal, Rect2(edge, top + 53.0 * _unit, minf(ceilf(goal_text) + 28.0, size.x * 0.34), 35.0 * _unit))
 	_place(_menu, Rect2(size.x - edge - menu_w, top, menu_w, 33.0 * _unit))
 	_menu.alignment = BoxContainer.ALIGNMENT_END
 	var resource_left := size.x * 0.34
@@ -321,23 +380,25 @@ func _apply_panel(amount: float) -> void:
 	_drawer_progress = amount
 	_panel.visible = not _modal.is_empty() or amount > 0.0
 	_panel.modulate.a = amount
-	var centered: bool = _modal in ["map", "confirm"] or _panel.get_meta("centered", false) and _modal.is_empty()
-	if not _modal.is_empty():
-		_panel.set_meta("centered", centered)
-	var content_height := clampf(_body_height + 78.0 * _unit, 170.0 * _unit, size.y * 0.75)
-	var extent := Vector2(minf(506.0 * _unit, size.x * 0.54), content_height)
-	if centered:
-		extent = size * (Vector2(0.71, 0.75) if drawer.visible == false and _modal != "confirm" else Vector2(0.46, 0.36))
-	var drift := (1.0 - amount) * (0.0 if _reduced else 22.0 * _unit)
-	var base := Vector2(size.x - extent.x - 24.0 * _unit + drift, (size.y - extent.y) * 0.47)
-	if centered:
-		base = (size - extent) * 0.5 + Vector2(0, drift)
+	var mode := _modal if not _modal.is_empty() else _closing_panel
+	var centered := mode not in ["items", "team", "log"]
+	var content_height := clampf(_body_height + 100.0 * _unit, 170.0 * _unit, size.y * 0.74)
+	var extent := Vector2(minf(548.0 * _unit, size.x * 0.54), content_height)
+	var drift := (1.0 - amount) * (0.0 if _reduced else 24.0 * _unit)
+	if mode == "map":
+		extent = size * Vector2(0.78, 0.75)
+	elif mode == "confirm":
+		extent = size * Vector2(0.46, 0.36)
+	elif not centered:
+		extent.y = size.y - 140.0 * _unit
+	var base := (size - extent) * 0.5 + Vector2(0, drift) if centered else Vector2(size.x - extent.x + drift, 79.0 * _unit)
 	_place(_panel, Rect2(base, extent))
 	_sheet.material.set_shader_parameter("drawer_size", extent)
 	_panel_title.add_theme_font_size_override("font_size", roundi(24.0 * _unit))
-	_place(_panel_title, Rect2(22.0 * _unit, 10.0 * _unit, extent.x - 82.0 * _unit, 39.0 * _unit))
-	_place(_close, Rect2(extent.x - 48.0 * _unit, 13.0 * _unit, 33.0 * _unit, 32.0 * _unit))
-	var body := Rect2(Vector2(12, 53) * _unit, extent - Vector2(24, 65) * _unit)
+	_place(_panel_title, Rect2(22.0 * _unit, 9.0 * _unit, extent.x - 82.0 * _unit, 36.0 * _unit))
+	_place(_close, Rect2(extent.x - 48.0 * _unit, 11.0 * _unit, 33.0 * _unit, 32.0 * _unit))
+	_place(_panel_rule, Rect2(20.0 * _unit, 49.0 * _unit, extent.x - 40.0 * _unit, 1.0))
+	var body := Rect2(Vector2(12, 59) * _unit, extent - Vector2(24, 71) * _unit)
 	_place(drawer, body)
 	_place(_map_body, body)
 	_layout_docks()
@@ -348,15 +409,26 @@ func _layout_docks() -> void:
 		return
 	var width := minf(size.x * 0.68, 920.0 * _unit)
 	var center := size.x * 0.5
-	if _panel.visible and _modal not in ["map", "confirm"]:
+	if _panel.visible and _modal in ["items", "team", "log"]:
 		width = minf(width, _panel.position.x - 36.0 * _unit)
 		center = _panel.position.x * 0.5
 	var bottom := size.y - 60.0 * _unit
-	for slot: PanelContainer in [narrative_slot, notice_slot]:
-		if slot.visible:
-			var height := maxf(slot.get_combined_minimum_size().y, 36.0 * _unit)
-			_place(slot, Rect2(roundf(center - width * 0.5), roundf(bottom - height), width, height))
-			bottom -= height + 9.0 * _unit
+	var left := 27.0 * _unit
+	if narrative_slot.visible:
+		var height := maxf(narrative_slot.get_combined_minimum_size().y, 36.0 * _unit)
+		_place(narrative_slot, Rect2(center - width * 0.5, bottom - height, width, height))
+	if notice_slot.visible:
+		var px := maxi(13, roundi((18.0 if _large else 15.0) * _unit))
+		var text := _toast_label.text
+		var maximum := minf(440.0, size.x - 2.0 * left)
+		var toast_width := minf(maximum, ceilf(_sans.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x) + 30.0)
+		_toast_label.add_theme_font_size_override("font_size", px)
+		var copy_height := _sans.get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_LEFT,
+			maxf(20.0, toast_width - 28.0), px).y
+		var height := maxf(32.0, ceilf(copy_height) + 16.0)
+		if narrative_slot.visible and left + toast_width + 12.0 > narrative_slot.position.x:
+			bottom = narrative_slot.position.y - 10.0 * _unit
+		_place(notice_slot, Rect2(left, bottom - height, toast_width, height))
 
 
 func _place(node: Control, box: Rect2) -> void:
@@ -372,39 +444,56 @@ func _paint_atlas(surface: Control, expanded: bool) -> void:
 		surface.draw_rect(area, Color("21190e42"))
 	if not _map.has("position"):
 		return
-	var bounds: Array = _route.get("map_bounds", [])
-	if bounds.size() != 4:
-		return
 	var plot := area.grow(-maxf(9.0, surface.size.y * 0.06))
+	var discovered: Array = _map.get("cells", [])
+	var leader: Vector2 = _radar_center if _radar_center.is_finite() else _atlas_world(_map.position)
+	var origin := plot.get_center()
+	var center := leader
+	# One axial step measures 5 to 7 pixels on the local radar.
+	var zoom := 4.15 * _unit
 	if expanded:
-		plot.size.y -= 32.0
-		var outline := Rect2(plot.position + Vector2(4, 4), plot.size - Vector2(8, 8))
+		plot.size.y -= 27.0
+		var outline := plot.grow(-4.0)
 		surface.draw_rect(outline, Color("ddbc8240"), false, 1.0)
-		var compass := Vector2(area.end.x - 42.0, 43.0)
-		surface.draw_circle(compass, 21.0, Color("a38557aa"), false, 1.15, true)
-		surface.draw_line(compass - Vector2(0, 25), compass + Vector2(0, 25), Color("d4b986b0"), 1.0, true)
-		surface.draw_line(compass - Vector2(25, 0), compass + Vector2(25, 0), Color("d4b98670"), 1.0, true)
-		surface.draw_colored_polygon(PackedVector2Array([compass - Vector2(0, 17),
-			compass + Vector2(5, 1), compass + Vector2(-5, 1)]), GOLD)
-	var start := Vector2(bounds[0], bounds[2])
-	var span := Vector2(bounds[1], bounds[3]) - start
-	# The atlas is drawn in axial coordinates so the region's main route remains vertical.
+		_draw_atlas_compass(surface, Vector2(area.end.x - 52.0, 52.0))
+		var low := leader
+		var high := leader
+		for row: Dictionary in discovered:
+			var point := StageGeometry.project_axial(row.q, row.r)
+			low = low.min(point)
+			high = high.max(point)
+		var span := high - low + Vector2(5.6, 4.6)
+		zoom = clampf(minf((plot.size.x - 54.0) / span.x, (plot.size.y - 30.0) / span.y), 0.55, 15.0)
+		center = (low + high) * 0.5
+		origin = plot.get_center()
 	var to_plot := func(cell: Array) -> Vector2:
-		return plot.position + Vector2((float(cell[0]) - start.x) / maxf(span.x, 1.0),
-			1.0 - (float(cell[1]) - start.y) / maxf(span.y, 1.0)) * plot.size
-	var cell_size := (plot.size / span.max(Vector2.ONE)).max(Vector2.ONE)
-	for row: Dictionary in _map.get("cells", []):
-		if row.walkable:
-			var at: Vector2 = to_plot.call([row.q, row.r])
-			var tint := Color("bca57270") if row.visible else Color("97805f55")
-			surface.draw_rect(Rect2(at - cell_size * 0.5, cell_size + Vector2.ONE), tint)
+		return origin + (_atlas_world(cell) - center) * zoom
+	var hex := PackedVector2Array()
+	for index in 6:
+		var angle := TAU * (float(index) / 6.0 + 0.25)
+		hex.append(StageGeometry.project_ground(Vector2(cos(angle), sin(angle)), true) * zoom * 1.02)
+	for row: Dictionary in discovered:
+		var at := origin + (StageGeometry.project_axial(row.q, row.r) - center) * zoom
+		if not area.grow(zoom).has_point(at):
+			continue
+		var tint := Color("c1a575a2") if row.visible else Color("a48a5a6b")
+		if not row.walkable:
+			tint = Color("7c856452") if row.visible else Color("5d6b5232")
+		elif row.terrain_id == "SHALLOW_WATER":
+			tint = Color("6e9a9c99") if row.visible else Color("65828e64")
+		surface.draw_set_transform(at)
+		surface.draw_colored_polygon(hex, tint)
+	surface.draw_set_transform(Vector2.ZERO)
 	var marks := {}
 	for entry: Dictionary in _map.get("objects", []):
 		if not entry.has("command"):
-			marks[entry.id] = to_plot.call(entry.position)
-	for link: Array in _route.get("links", []):
-		if marks.has(link[0]) and marks.has(link[1]):
-			surface.draw_dashed_line(marks[link[0]], marks[link[1]], Color("b5a07a79"), 1.0 if expanded else 0.6, 5.0, false, true)
+			var point: Vector2 = to_plot.call(entry.position)
+			if expanded or plot.has_point(point):
+				marks[entry.id] = point
+	if expanded:
+		for link: Array in _route.get("links", []):
+			if marks.has(link[0]) and marks.has(link[1]):
+				surface.draw_dashed_line(marks[link[0]], marks[link[1]], Color("b5a07a66"), 1.0, 5.0, false, true)
 	if expanded:
 		_map_sites.clear()
 	for entry: Dictionary in _map.get("objects", []):
@@ -430,13 +519,28 @@ func _paint_atlas(surface: Control, expanded: bool) -> void:
 				HORIZONTAL_ALIGNMENT_LEFT, -1, pixels, tint)
 			if shortcut:
 				_map_sites[entry.id] = [hitbox, Rect2(at - Vector2(12, 12), Vector2(24, 24))]
-	var player: Vector2 = to_plot.call(_map.position)
+	var player := origin + (leader - center) * zoom
 	surface.draw_circle(player, 12.0 if expanded else 7.5, Color("e9a45e45"), true, -1.0, true)
 	surface.draw_circle(player, 4.5 if expanded else 3.0, Color("ffe2a3"), true, -1.0, true)
 	if expanded:
 		var hint := "● 当前位置    ▸ 点击已连通站点沿路折返"
 		surface.draw_string_outline(_sans, Vector2(14, area.end.y - 8), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, 2, OUTLINE)
 		surface.draw_string(_sans, Vector2(14, area.end.y - 8), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, PAPER)
+
+
+static func _atlas_world(cell: Array) -> Vector2:
+	return StageGeometry.project_axial(float(cell[0]), float(cell[1]))
+
+
+func _draw_atlas_compass(surface: Control, at: Vector2) -> void:
+	var north := StageGeometry.project_axial(0, 1).normalized()
+	var cross := north.orthogonal()
+	surface.draw_circle(at, 16.0, Color("a38557bb"), false, 1.15, true)
+	surface.draw_line(at - north * 17.0, at + north * 21.0, Color("d4b986b0"), 1.0, true)
+	surface.draw_line(at - cross * 14.0, at + cross * 14.0, Color("d4b98670"), 1.0, true)
+	surface.draw_colored_polygon(PackedVector2Array([at + north * 21.0,
+		at + north * 4.0 + cross * 4.0, at + north * 4.0 - cross * 4.0]), GOLD)
+	surface.draw_string(_sans, at + north * 24.0 + Vector2(0, 4), "北", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, PAPER)
 
 
 func _map_input(event: InputEvent) -> void:
