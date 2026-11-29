@@ -36,6 +36,9 @@ const SaltCrossingKit = preload("res://salt_crossing_kit.gd")
 const ForgeCrossingKit = preload("res://forge_crossing_kit.gd")
 const CitadelRingKit = preload("res://citadel_ring_kit.gd")
 const FortressKit = preload("res://fortress_kit.gd")
+signal explore_pose(center: Vector2)
+signal explore_arrived
+
 const MODEL_PATH := Profiles.SHIELD_MODEL
 const ADO_PATH := Profiles.ADO_MODEL
 const FORTRESS := Profiles.FORTRESS
@@ -126,6 +129,16 @@ var warmup_pawn: Node3D
 var ado_prepared: Node3D
 var ado_preview: SubViewport
 var ado_preview_drawn := false
+var _explore_active := false
+var _explore_tween: Tween
+var _explore_track := PackedVector2Array()
+var _explore_travel := 0.0
+var _explore_order: Array[String] = []
+var _explore_facing := 0
+var _explore_scale := 1.0
+var _explore_origin := Vector2.ZERO
+var _camera_home := Vector3.ZERO
+
 var side_view := false
 var deployment_handoffs := 0
 var contact_occluders: Array[String] = []
@@ -525,7 +538,7 @@ func _dispatch_models() -> void:
 		if profile_assets:
 			prepared = Time.get_ticks_usec()
 		refresh = path != ADO_PATH or ado_prepared == null
-	if refresh and not cells.is_empty():
+	if refresh and (_explore_active or not cells.is_empty()):
 		geometry_ready.emit()
 	if profile_assets:
 		model_dispatch_timings.append({"path": path, "started_usec": started, "dispatch_usec": polled - started,
@@ -621,6 +634,7 @@ func set_geometry(points: Dictionary, radius: float, sideways := false) -> void:
 	# ground-plane samples inside the near plane at the wider ortho extent.
 	var eye := Vector3(0, sin(SIDE_PITCH), cos(SIDE_PITCH)) * 16.5 if side_view else Vector3(0, 13, 10)
 	camera.position = eye * maxf(1.0, extent / 18.0)
+	_camera_home = camera.position
 	camera.look_at(Vector3.ZERO)
 	_update_ground_projection()
 	_scenery_projection_dirty = true
@@ -651,7 +665,7 @@ func _schedule_board_draw() -> void:
 			RenderingServer.frame_post_draw.connect(_finish_warmup, CONNECT_ONE_SHOT)
 	elif not visible or window_hidden:
 		viewport_3d.render_target_update_mode = SubViewport.UPDATE_DISABLED
-	elif not battle_id.is_empty() and not focused_pause:
+	elif (not battle_id.is_empty() or explore_walking()) and not focused_pause:
 		viewport_3d.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	else:
 		viewport_3d.render_target_update_mode = SubViewport.UPDATE_ONCE
@@ -874,6 +888,135 @@ func apply(snapshot: Dictionary, restore: bool, deployment: Array = [], enemies:
 func _supports_deployment(kind: String) -> bool:
 	var profile: Dictionary = Profiles.entries.get(kind, {})
 	return profile.get("side") == "player" and _profile_available(kind, profile)
+
+
+func explore_walking() -> bool:
+	return _explore_tween != null and _explore_tween.is_running()
+
+
+func clear_explore_party() -> void:
+	if not _explore_active:
+		return
+	if is_instance_valid(_explore_tween):
+		_explore_tween.kill()
+	_explore_tween = null
+	_explore_order.clear()
+	_explore_track.clear()
+	_explore_active = false
+	_keep_actors([])
+	if is_instance_valid(camera):
+		camera.position = _camera_home
+	_schedule_board_draw()
+
+
+func set_explore_camera(center: Vector2, scale_at: float) -> void:
+	if is_instance_valid(camera) and _explore_active:
+		camera.position = _camera_home + _ground_x * center.x * scale_at + _ground_y * center.y * scale_at
+		_schedule_board_draw()
+
+
+func apply_explore_party(party: Array, position: Vector2, facing: int, path: PackedVector2Array,
+		scale_at: float, origin: Vector2, animate: bool) -> void:
+	var entering := not _explore_active
+	if entering:
+		clear_battle()
+		_explore_active = true
+	_explore_facing = facing
+	_explore_scale = scale_at
+	_explore_origin = origin
+	_explore_order.clear()
+	var available: Array = party.filter(func(row: Dictionary) -> bool:
+		return int(row.get("hp", 0)) > 0)
+	for deployed: bool in [true, false]:
+		for member: Dictionary in available:
+			if _explore_order.size() == 3:
+				break
+			if bool(member.get("deployed", false)) != deployed:
+				continue
+			var id: String = member.instance_id
+			_explore_order.append(id)
+			if is_ready and warmup_pawn == null and not actors.has(id) and _supports_deployment(member.unit_id):
+				_update_actor({"id": id, "kind": member.unit_id, "side": "player",
+					"pos": [0, 0], "facing": facing, "hp": member.hp}, true, true)
+	_keep_actors(_explore_order)
+	if entering or _explore_track.is_empty() or (reduced and explore_walking()):
+		_set_explore_track(PackedVector2Array([position]))
+	elif animate and path.size() >= 2 and not reduced:
+		_set_explore_track(path)
+	elif not explore_walking() and not _explore_track[-1].is_equal_approx(position):
+		_set_explore_track(PackedVector2Array([position]))
+	else:
+		_sample_explore_track(_explore_travel)
+	_update_scene_visibility(true)
+
+
+func _set_explore_track(track: PackedVector2Array) -> void:
+	if is_instance_valid(_explore_tween):
+		_explore_tween.kill()
+	_explore_tween = null
+	_explore_track = track
+	_sample_explore_track(0.0)
+	var count := track.size() - 1
+	if count <= 0:
+		_finish_explore_track()
+		return
+	_explore_tween = create_tween().bind_node(self)
+	_explore_tween.tween_method(_sample_explore_track, 0.0, float(count), minf(1.65, count * 0.16))
+	_explore_tween.finished.connect(_finish_explore_track)
+
+
+func _sample_explore_track(progress: float) -> void:
+	_explore_travel = progress
+	var walking := explore_walking()
+	for index in _explore_order.size():
+		var id := _explore_order[index]
+		if not actors.has(id):
+			continue
+		var pawn: Node3D = actors[id].node
+		var following := progress - 0.44 * index
+		var foot := _explore_track_point(following)
+		var direction := _explore_track_direction(following)
+		var yaw := _yaw(_ground_x * direction.x + _ground_y * direction.y)
+		pawn.position = _world(_explore_origin + foot * _explore_scale)
+		pawn.destination = pawn.position
+		pawn.heading = yaw
+		pawn.rotation.y = lerp_angle(pawn.rotation.y, yaw, 0.38) if walking else yaw
+		if walking:
+			var clip: String = Profiles.entries[actors[id].row.kind].get("clips", {}).get("travel", "")
+			clip = "board/" + clip
+			if pawn.player.has_animation(clip) and (not pawn.player.is_playing() or pawn.player.current_animation != clip):
+				pawn.player.play(clip, 0.10, 1.65)
+	explore_pose.emit(_explore_track_point(progress))
+
+
+func explore_ground_foot(index: int) -> Vector2:
+	return _explore_track_point(_explore_travel - 0.44 * index)
+
+
+func _explore_track_point(progress: float) -> Vector2:
+	if progress < 0.0:
+		return _explore_track[0] + _explore_track_direction(0.0) * progress
+	if _explore_track.size() == 1:
+		return _explore_track[0]
+	var segment := mini(floori(progress), _explore_track.size() - 2)
+	return _explore_track[segment].lerp(_explore_track[segment + 1], progress - segment)
+
+
+func _explore_track_direction(progress: float) -> Vector2:
+	if _explore_track.size() == 1:
+		return project_ground(FACINGS[posmod(_explore_facing, 6)] * sqrt(3.0), true)
+	var segment := clampi(floori(progress), 0, _explore_track.size() - 2)
+	return _explore_track[segment + 1] - _explore_track[segment]
+
+
+func _finish_explore_track() -> void:
+	_explore_tween = null
+	for id in _explore_order:
+		if actors.has(id):
+			var pawn: Node3D = actors[id].node
+			pawn.snap(pawn.position, pawn.heading, false, reduced)
+	_schedule_board_draw()
+	explore_arrived.emit()
 
 
 func _supports_enemy(kind: String) -> bool:

@@ -8,6 +8,10 @@ signal deployment_withdrawn(id: String)
 signal deployment_drop_zone_left
 signal battle_actor_selected(id: String)
 signal route_site_selected(id: String)
+signal explore_walk_requested(cell: Vector2i)
+signal explore_interact_requested(site_id: String)
+signal explore_arrived
+signal terminal_finished
 signal overlook_requested()
 
 const OVERLOOK_INSPECTION := "overlook-inspection"
@@ -145,6 +149,43 @@ var _motion_reduced := false
 var _restore_pose := false
 var _geometry_refresh_pending := false
 var _paused := false
+const NO_CELL := Vector2i(999, 999)
+const EXPLORE_RADIUS := 32
+const EXPLORE_SURFACE := preload("res://explore_terrain.gdshader")
+const EXPLORE_PAINT := "res://assets/gray_oak/approach_ink_field.png"
+const EXPLORE_LANDMARKS := {
+	"I": "SM_RG01_PatrolStone.glb", "A": "SM_Fence_TiltedEnd.glb",
+	"B_MATERIAL": "SM_RG01_PatrolStone.glb", "G": "SM_Root_Forked.glb", "X": "SM_RG01_PatrolStone.glb",
+}
+const EXPLORE_GROUND := {
+	"GROUND": Color("826747"), "SHALLOW_WATER": Color("365455"),
+	"LOW_OBSTACLE": Color("5b5340"), "HIGH_OBSTACLE": Color("39443b"),
+	"HIGH_GROUND": Color("897555"), "ROAD": Color("897150"),
+}
+
+var _explore_enabled := false
+var _explore_walk_mode := false
+var _explore_accept_input := false
+var _camera_world_pos := Vector2.ZERO
+var _explore_lead := Vector2.ZERO
+var _explore_origin := Vector2.ZERO
+var _explore_region := ""
+var _explore_steps := -1
+var _explore_rows: Array = []
+var _explore_cells: Dictionary = {}
+var _explore_lit: Dictionary = {}
+var _explore_trail: Array[Vector2i] = []
+var _explore_hover := NO_CELL
+var _explore_hover_site := ""
+var _explore_hover_dirty := true
+var _explore_marks: Dictionary = {}
+var _explore_click := false
+var _explore_pointer := Vector2.ZERO
+var _explore_pointer_inside := false
+var _explore_surface: ShaderMaterial
+var _forest_brush: GradientTexture2D
+var _lantern_brush: GradientTexture2D
+
 var _route_input := false
 var _route_hover := ""
 var _route_press := ""
@@ -252,6 +293,11 @@ func _ready() -> void:
 	add_child(stage)
 	stage.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	stage.geometry_ready.connect(_queue_geometry_refresh)
+	stage.explore_pose.connect(_update_explore_camera)
+	stage.explore_arrived.connect(func() -> void: explore_arrived.emit())
+	_forest_brush = _explore_radial(Color("101f18dd"), Color("101f1800"))
+	_lantern_brush = _explore_radial(Color("efab5852"), Color("efab5800"))
+	set_process(false)
 	_unit_labels = Node2D.new()
 	_unit_labels.name = "UnitLabels"
 	add_child(_unit_labels)
@@ -272,6 +318,7 @@ func _ready() -> void:
 		add_child(button)
 	mouse_exited.connect(_clear_drop_hint)
 	mouse_exited.connect(_clear_route_hover)
+	mouse_exited.connect(_clear_explore_hover)
 	mouse_exited.connect(_clear_battle_pointer)
 	resized.connect(_refresh)
 	RenderingServer.frame_pre_draw.connect(_align_unit_markers)
@@ -357,6 +404,20 @@ func _refresh() -> void:
 	_town = map_data.is_empty()
 	_town_yard = _town and phase in ["TOWN", "RETURNED", "FAILED", "FIN_C"]
 	_battle_mode = terminal or phase == "BATTLE" or slice.get("route", {}).get("contact_pending", false)
+	if _explore_enabled and phase == "EXPLORE" and not _battle_mode and map_data.has("position"):
+		_refresh_explore(projected)
+		return
+	if _explore_walk_mode:
+		_explore_walk_mode = false
+		_explore_region = ""
+		_explore_rows.clear()
+		_explore_cells.clear()
+		_explore_marks.clear()
+		_terrain.material = null
+		_clear_explore_hover()
+		_layout_size = Vector2(-1, -1)
+		stage.clear_explore_party()
+		set_process(false)
 	_gray_oak_field = _battle_mode and not _town and slice.get("tutorial_return", false)
 	var route_path: String = REGION_ROUTE_ART.get(slice.get("region"), "")
 	if _route_art != null and (_town or _route_art.resource_path != route_path):
@@ -485,6 +546,7 @@ func _end_terminal() -> void:
 	_hold = null
 	_terminal_version = -1
 	_refresh()
+	terminal_finished.emit()
 
 
 func reset_battle_presentation() -> void:
@@ -495,6 +557,423 @@ func reset_battle_presentation() -> void:
 	_last_battle_map = {}
 	_terminal_version = -1
 	stage.clear_battle()
+
+
+func set_explore_mode(enabled: bool, accepts_input: bool) -> void:
+	_explore_enabled = enabled
+	_explore_accept_input = accepts_input
+	if not accepts_input:
+		_clear_explore_hover()
+
+
+func present_contact_approach(field: Dictionary) -> void:
+	# Preserve the ground camera until the last authoritative walk reaches the encounter.
+	map_data = field
+	_refresh_explore(field)
+
+
+func _refresh_explore(field: Dictionary) -> void:
+	var region := str(slice.get("region", ""))
+	var arrival := not _explore_walk_mode or region != _explore_region
+	_explore_walk_mode = true
+	_explore_region = region
+	_sideways = true
+	_overlook_width = 0
+	reserve_zone.hide()
+	_field_art = null
+	_contact_badges.clear()
+	_scale = clampf(minf(size.x / 24.0, size.y / 14.5), 34.0, 52.0)
+	_explore_origin = Vector2(size.x * 0.48, size.y * 0.57)
+	var position: Array = field.position
+	var here := _grid(float(position[0]), float(position[1]))
+	var next_steps := int(field.get("steps", 0))
+	var animate := not arrival and next_steps > _explore_steps
+	if arrival:
+		stage.clear_explore_party()
+		if _explore_surface == null:
+			_explore_surface = ShaderMaterial.new()
+			_explore_surface.shader = EXPLORE_SURFACE
+			_explore_surface.set_shader_parameter("field_paint", _load_site_art(EXPLORE_PAINT))
+		_terrain.material = _explore_surface
+		_camera_world_pos = here
+		_explore_lead = here
+	_explore_steps = next_steps
+	var rows: Array = field.get("cells", [])
+	if arrival or rows != _explore_rows:
+		_explore_rows = rows.duplicate()
+		_explore_cells.clear()
+		for row: Dictionary in rows:
+			_explore_cells[Vector2i(int(row.q), int(row.r))] = row
+		_explore_hover_dirty = true
+	if animate:
+		_explore_hover_dirty = true
+	_explore_lit.clear()
+	for cell: Array in slice.get("route", {}).get("lit_cells", []):
+		_explore_lit[cell_index(cell)] = true
+	var path := PackedVector2Array()
+	for cell: Array in field.get("last_walk", []):
+		path.append(_grid(float(cell[0]), float(cell[1])))
+	stage.set_geometry({}, _scale, true)
+	stage.apply_explore_party(slice.get("party", []), here, int(field.get("facing", 0)),
+		path, _scale, _explore_origin, animate)
+	stage.set_scenery(_explore_scenery())
+	_sync_unit_markers()
+	_update_explore_camera(_explore_lead)
+	set_process(true)
+
+
+func _update_explore_camera(leader: Vector2) -> void:
+	_explore_lead = leader
+	if _motion_reduced or not stage.explore_walking():
+		_camera_world_pos = leader
+	_refresh_explore_projection()
+
+
+func _process(delta: float) -> void:
+	if not _explore_walk_mode or _paused or stage.window_hidden:
+		return
+	if not _camera_world_pos.is_equal_approx(_explore_lead):
+		_camera_world_pos = _camera_world_pos.lerp(_explore_lead, 1.0 - exp(-delta * 16.0))
+		if _camera_world_pos.distance_squared_to(_explore_lead) < 0.00001:
+			_camera_world_pos = _explore_lead
+		_refresh_explore_projection()
+	if _explore_accept_input and _explore_pointer_inside and not stage.explore_walking():
+		_update_explore_hover(_explore_pointer)
+
+
+func _refresh_explore_projection() -> void:
+	_center = _explore_origin - _camera_world_pos * _scale
+	stage.set_explore_camera(_camera_world_pos, _scale)
+	if _explore_surface != null:
+		_explore_surface.set_shader_parameter("ground_origin", _center)
+		_explore_surface.set_shader_parameter("field_size", size.max(Vector2.ONE))
+		_explore_surface.set_shader_parameter("party_screen", _explore_origin)
+	_terrain.queue_redraw()
+	queue_redraw()
+	_overlay.queue_redraw()
+
+
+func _explore_scenery() -> Dictionary:
+	var props := {}
+	if not show_models:
+		return props
+	var fortress := _explore_region == "RG02"
+	for entry: Dictionary in map_data.get("objects", []):
+		if not entry.get("visible", false):
+			continue
+		var asset: String = FORTRESS_LANDMARKS.get(entry.id, "") if fortress else GRAY_OAK_LANDMARKS.get(entry.id, EXPLORE_LANDMARKS.get(entry.id, ""))
+		if asset.is_empty():
+			asset = "SM_RG01_PatrolStone.glb"
+		var at := _explore_origin + _grid(entry.position[0], entry.position[1]) * _scale
+		# Set the prop on the far edge of its hex so the party can approach the marker.
+		props[entry.id] = _field_prop(asset, at + Vector2(0.0, -0.27) * _scale, 0.24, 0.88)
+	return props
+
+
+func _explore_radial(center: Color, edge: Color) -> GradientTexture2D:
+	var stops := Gradient.new()
+	stops.colors = PackedColorArray([center, edge])
+	var brush := GradientTexture2D.new()
+	brush.gradient = stops
+	brush.width = 64
+	brush.height = 64
+	brush.fill = GradientTexture2D.FILL_RADIAL
+	brush.fill_from = Vector2(0.5, 0.5)
+	brush.fill_to = Vector2(1.0, 0.5)
+	return brush
+
+
+func _draw_explore_ground() -> void:
+	var screen := Rect2(Vector2.ZERO, size)
+	_terrain.draw_rect(screen, Color("1c2821"))
+	var edge := screen.grow(_scale * 2.5)
+	for cell: Vector2i in _explore_cells:
+		var row: Dictionary = _explore_cells[cell]
+		var at := _grid(cell.x, cell.y) * _scale + _center
+		if not edge.has_point(at):
+			continue
+		var known: bool = row.visible
+		var noise := float(posmod(cell.x * 127 + cell.y * 197, 29)) / 29.0
+		var tint: Color = EXPLORE_GROUND.get(row.terrain_id, Color("716449"))
+		tint = tint.lerp(Color("bea475"), noise * 0.12)
+		if not known:
+			tint = tint.lerp(Color("21332b"), 0.77)
+		if _explore_lit.has(cell):
+			tint = tint.lerp(Color("c98f4b"), 0.31)
+		var outline := _hex(at, _scale * 1.01)
+		_terrain.draw_colored_polygon(outline, tint)
+		outline.append(outline[0])
+		_terrain.draw_polyline(outline, Color("241c15", 0.29 if known else 0.23), 1.2, true)
+		if known:
+			_explore_ground_marks(row, at, noise)
+	# World-anchored foliage softens the grid perimeter without hiding legal ground.
+	var border := {}
+	for cell: Vector2i in _explore_cells:
+		if not _explore_cells[cell].visible or not edge.has_point(_explore_point(cell)):
+			continue
+		for offset: Vector2i in HEX_NEIGHBORS:
+			var beside := cell + offset
+			if not _explore_cells.get(beside, {}).get("visible", false):
+				border[beside] = _explore_point(beside)
+	var trees: Array[Vector2] = []
+	for cell: Vector2i in border:
+		var at: Vector2 = border[cell]
+		_terrain.draw_texture_rect(_forest_brush, Rect2(at - _scale * Vector2(1.60, 1.10),
+			_scale * Vector2(3.20, 2.20)), false)
+		if not _explore_cells.has(cell) and posmod(cell.x * 7 + cell.y * 11, 5) <= 2:
+			var variation := Vector2(float(posmod(cell.x * 19 + cell.y, 13)) - 6.0, float(posmod(cell.y * 3, 14)) - 7.0)
+			trees.append(at + variation * (_scale * 0.05) + Vector2(0, _scale * 0.28))
+	trees.sort_custom(func(a: Vector2, b: Vector2) -> bool: return a.y < b.y)
+	for at: Vector2 in trees:
+		_draw_forest_silhouette(at, fposmod((at.x - _center.x) / 57.0, 1.0))
+	for entry: Dictionary in map_data.get("objects", []):
+		if entry.get("lamp") is Dictionary and entry.get("visible", false):
+			var glow := _point(entry.position)
+			_terrain.draw_texture_rect(_lantern_brush, Rect2(glow - _scale * Vector2(3.0, 1.9),
+				_scale * Vector2(6.0, 3.8)), false)
+
+
+func _explore_ground_marks(row: Dictionary, at: Vector2, noise: float) -> void:
+	var px := _scale
+	if row.terrain_id == "SHALLOW_WATER":
+		for index in 3:
+			var start := at + Vector2(noise * 0.30 - 0.42, (index - 1) * 0.16) * px
+			_terrain.draw_line(start, start + Vector2(0.27 + noise * 0.43, 0) * px, Color("92b2a157"), 1.15, true)
+	elif row.terrain_id in ["LOW_OBSTACLE", "HIGH_OBSTACLE"]:
+		var height := 0.63 if row.terrain_id == "HIGH_OBSTACLE" else 0.30
+		var rock := PackedVector2Array([at + Vector2(-0.50, 0.12) * px, at + Vector2(-0.26, -height) * px,
+			at + Vector2(0.29, -height * 0.77) * px, at + Vector2(0.57, 0.17) * px,
+			at + Vector2(0.10, 0.30) * px])
+		_terrain.draw_colored_polygon(rock, Color("393c30"))
+		_terrain.draw_polyline(rock, Color("9281699b"), 1.25, true)
+	else:
+		for index in 4:
+			var jitter := Vector2(fmod(noise + index * 0.617, 1.0) - 0.5,
+				fmod(noise * 0.55 + index * 0.37, 1.0) - 0.5)
+			var start := at + jitter * px
+			_terrain.draw_line(start, start + Vector2(0.10 + noise * 0.10, -0.035) * px, Color("3a30264d"), 1.3, true)
+		if noise > 0.70:
+			var base := at + Vector2(-0.50, 0.09) * px
+			for index in 4:
+				_terrain.draw_line(base, base + Vector2((index - 1.5) * 0.068, -0.18 + 0.03 * index) * px,
+					Color("343b2ca3"), 1.6, true)
+
+
+func _draw_forest_silhouette(at: Vector2, noise: float) -> void:
+	var tree_height := _scale * (2.2 + noise * 1.3)
+	var lean := Vector2((noise - 0.52) * -0.25, 0.0) * tree_height
+	_terrain.draw_texture_rect(_forest_brush, Rect2(at - Vector2(0.57, 0.26) * tree_height,
+		Vector2(1.05, 0.53) * tree_height), false)
+	var trunk := PackedVector2Array([at + Vector2(-7, 3), at + Vector2(-3, -20),
+		at + Vector2(-0.04, -0.77) * tree_height + lean,
+		at + Vector2(0.03, -0.78) * tree_height + lean, at + Vector2(6, -16), at + Vector2(17, 5)])
+	_terrain.draw_colored_polygon(trunk, Color("3b362b"))
+	_terrain.draw_line(at + Vector2(-2, 3), at + Vector2(-0.02, -0.67) * tree_height + lean,
+		Color("8f6e4245"), 2.0, true)
+	for layered in 3:
+		var crown := PackedVector2Array()
+		var spread := 0.78 - layered * 0.14
+		var lift := Vector2(0.08 * (layered - 1), -0.12 - 0.055 * layered) * tree_height
+		for vertex: Vector2 in GRAY_OAK_SILHOUETTE:
+			crown.append(at + Vector2(vertex.x * spread, vertex.y * spread) * tree_height + lift + lean)
+		var color := Color("25352b").lerp(Color("49513a"), float(layered) * (0.19 + noise * 0.07))
+		_terrain.draw_colored_polygon(crown, color)
+		if layered > 0:
+			_terrain.draw_polyline(crown.slice(5, 14), Color("93936339"), 1.4, true)
+
+
+func _draw_explore_path() -> void:
+	var count: int = stage._explore_order.size()
+	for index in count:
+		var foot: Vector2 = stage.explore_ground_foot(index) * _scale + _center
+		draw_set_transform(foot, 0.0, Vector2(1.0, 0.48))
+		draw_circle(Vector2.ZERO, _scale * (0.31 if index == 0 else 0.24), Color("211c14a3"), true, -1, true)
+		draw_set_transform(Vector2.ZERO)
+		if not stage.actors.has(stage._explore_order[index]):
+			draw_circle(foot - Vector2(0, _scale * 0.22), _scale * 0.17, Color("b29b73"), true, -1, true)
+	if _explore_trail.size() < 2:
+		return
+	for index in range(1, _explore_trail.size()):
+		var start := _explore_point(_explore_trail[index - 1])
+		var end := _explore_point(_explore_trail[index])
+		draw_dashed_line(start, end, Color("3a2619b8"), 5.0, 8.0, false, true)
+		draw_dashed_line(start, end, Color("f9cf8d"), 2.2, 8.0, false, true)
+	var last := _explore_point(_explore_trail[-1])
+	var ring := _hex(last, _scale * 0.44)
+	draw_colored_polygon(ring, Color("eebe6b35"))
+	ring.append(ring[0])
+	draw_polyline(ring, Color("ffdfa2"), 2.0, true)
+
+
+func _draw_explore_landmarks() -> void:
+	_explore_marks.clear()
+	var ui := font if font != null else get_theme_default_font()
+	var px := 19 if impact_font_size > 15 else 16
+	for entry: Dictionary in map_data.get("objects", []):
+		var here := _point(entry.position)
+		var distance := _explore_distance(cell_index(map_data.position), cell_index(entry.position))
+		if not Rect2(Vector2.ZERO, size).grow(48.0).has_point(here):
+			continue
+		var can_use := _explore_targetable(entry)
+		var title: String = slice.get("route", {}).get("site_names", {}).get(entry.id, entry.get("name", entry.id))
+		if can_use:
+			title = "[E] 入口 · 返城" if entry.id == "I" else "[E] 交互 · " + title
+		else:
+			title += " · %d 格" % distance
+		var warm := Color("ffdda6") if can_use else Color("c2b49a")
+		var mark_size := Vector2(ui.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x + 22.0, 30.0)
+		var mark := Rect2((here - Vector2(mark_size.x * 0.5, _scale * 1.05 + mark_size.y)).round(), mark_size)
+		_overlay.draw_rect(mark, Color("261b12f5") if _explore_hover_site == entry.id else Color("18130edc"))
+		_overlay.draw_rect(mark, Color("bc8d57") if can_use else Color("695847"), false, 1.0)
+		_overlay.draw_line(Vector2(mark.get_center().x, mark.end.y), here - Vector2(0, 9), Color(warm, 0.36), 1.0, true)
+		_overlay.draw_circle(here, 4.0, warm, false, 1.3, true)
+		_overlay.draw_string(ui, mark.position + Vector2(11, 4 + ui.get_ascent(px)).round(),
+			title, HORIZONTAL_ALIGNMENT_LEFT, -1, px, warm)
+		if can_use:
+			_explore_marks[entry.id] = [mark, Rect2(here - Vector2(18, 35), Vector2(36, 43))]
+
+
+func _explore_targetable(entry: Dictionary) -> bool:
+	return bool(entry.get("near", false)) and bool(entry.get("visible", false)) \
+		and (entry.has("command") or entry.id in slice.get("route", {}).get("nearby", []))
+
+
+func explore_interaction() -> String:
+	var nearest := ""
+	var distance := 999
+	for entry: Dictionary in map_data.get("objects", []):
+		if _explore_targetable(entry):
+			var candidate := _explore_distance(cell_index(map_data.position), cell_index(entry.position))
+			if candidate < distance:
+				nearest = entry.id
+				distance = candidate
+	return nearest
+
+
+func _explore_gui_input(event: InputEvent) -> void:
+	if not _explore_accept_input:
+		return
+	if event is InputEventMouseMotion:
+		_explore_pointer = event.position
+		_explore_pointer_inside = true
+		_update_explore_hover(event.position)
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		_update_explore_hover(event.position)
+		if event.pressed:
+			_explore_click = true
+		elif _explore_click:
+			_explore_click = false
+			if not _explore_hover_site.is_empty():
+				explore_interact_requested.emit(_explore_hover_site)
+			elif _explore_trail.size() > 1:
+				explore_walk_requested.emit(_explore_trail[-1])
+		accept_event()
+
+
+func _update_explore_hover(point: Vector2) -> void:
+	var id := ""
+	for key: String in _explore_marks:
+		if _explore_marks[key].any(func(rect: Rect2) -> bool: return rect.has_point(point)):
+			id = key
+			break
+	var cell := _explore_cell_at(point) if id.is_empty() else NO_CELL
+	if _explore_hover_dirty or cell != _explore_hover or id != _explore_hover_site:
+		_explore_hover_dirty = false
+		_explore_hover = cell
+		_explore_hover_site = id
+		_explore_trail = explore_path_to(cell)
+		mouse_default_cursor_shape = CURSOR_POINTING_HAND if not id.is_empty() or _explore_trail.size() > 1 else CURSOR_ARROW
+		queue_redraw()
+		_overlay.queue_redraw()
+
+
+func _clear_explore_hover() -> void:
+	_explore_click = false
+	_explore_pointer_inside = false
+	_explore_hover_dirty = true
+	_explore_hover = NO_CELL
+	_explore_hover_site = ""
+	_explore_trail.clear()
+	if _explore_walk_mode:
+		mouse_default_cursor_shape = CURSOR_ARROW
+		queue_redraw()
+		_overlay.queue_redraw()
+
+
+func _explore_cell_at(point: Vector2) -> Vector2i:
+	var ground := (point - _center) / _scale
+	ground.y /= sin(ShieldStage.SIDE_PITCH)
+	ground = ground.rotated(-ShieldStage.SIDE_TURN)
+	var r := ground.y / 1.5
+	var q := ground.x / 1.73205 - r * 0.5
+	var candidate := Vector2i(roundi(q), roundi(r))
+	for cell: Vector2i in [candidate] + HEX_NEIGHBORS.map(func(offset: Vector2i) -> Vector2i: return candidate + offset):
+		if _explore_cells.has(cell) and Geometry2D.is_point_in_polygon(point, _hex(_explore_point(cell), _scale * 1.006)):
+			return cell
+	return NO_CELL
+
+
+func _explore_point(cell: Vector2i) -> Vector2:
+	return _grid(cell.x, cell.y) * _scale + _center
+
+
+func explore_step(direction: Vector2) -> Vector2i:
+	var here := cell_index(map_data.position)
+	var best := NO_CELL
+	var score := 0.40
+	for offset: Vector2i in HEX_NEIGHBORS:
+		var target := here + offset
+		if not _explore_cells.get(target, {}).get("walkable", false):
+			continue
+		var alignment := _grid(offset.x, offset.y).normalized().dot(direction)
+		if alignment > score:
+			best = target
+			score = alignment
+	return best
+
+
+static func _explore_distance(a: Vector2i, b: Vector2i) -> int:
+	var d := a - b
+	return maxi(absi(d.x), maxi(absi(d.y), absi(d.x + d.y)))
+
+
+func explore_path_to(target: Vector2i) -> Array[Vector2i]:
+	var path: Array[Vector2i] = []
+	if not _explore_cells.get(target, {}).get("walkable", false):
+		return path
+	var origin := cell_index(map_data.position)
+	var frontier: Array[Vector2i] = [origin]
+	var scores := {origin: 0}
+	var parent := {}
+	while not frontier.is_empty():
+		# Same axial distance and equal-cost tie break as the authoritative route finder.
+		frontier.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+			var from_a: int = scores[a]
+			var from_b: int = scores[b]
+			var total_a := from_a + _explore_distance(a, target)
+			var total_b := from_b + _explore_distance(b, target)
+			if total_a != total_b:
+				return total_a < total_b
+			if from_a != from_b:
+				return from_a < from_b
+			return a.x < b.x or (a.x == b.x and a.y < b.y))
+		var current: Vector2i = frontier.pop_front()
+		if current == target:
+			path.append(current)
+			while parent.has(current):
+				current = parent[current]
+				path.append(current)
+			path.reverse()
+			return path.slice(0, EXPLORE_RADIUS + 1)
+		var cost: int = scores[current] + 1
+		for offset: Vector2i in HEX_NEIGHBORS:
+			var next := current + offset
+			if _explore_cells.get(next, {}).get("walkable", false) and cost < int(scores.get(next, 999999)):
+				parent[next] = current
+				scores[next] = cost
+				if not frontier.has(next):
+					frontier.append(next)
+	return path
 
 
 func _layout() -> void:
@@ -769,6 +1248,9 @@ func _deployment_cells() -> Array:
 
 
 func _draw_terrain() -> void:
+	if _explore_walk_mode:
+		_draw_explore_ground()
+		return
 	var rect := Rect2(Vector2.ZERO, size)
 	var fortress: bool = not _town and slice.get("region") == "RG02"
 	_terrain.draw_rect(rect, Color("252522") if fortress else Color("101d20"))
@@ -1055,6 +1537,9 @@ func _draw_hex_highlight(canvas: CanvasItem, cell: Vector2i, fill: Color, rim: C
 
 
 func _draw() -> void:
+	if _explore_walk_mode:
+		_draw_explore_path()
+		return
 	if slice.get("phase") == "MISSING_SEARCH":
 		return
 	if _layout_cells.is_empty():
@@ -1085,6 +1570,9 @@ func _draw() -> void:
 
 
 func _draw_overlay() -> void:
+	if _explore_walk_mode:
+		_draw_explore_landmarks()
+		return
 	_draw_danger_ranges(_overlay, true)
 	_draw_locked_edges()
 	_draw_law_target()
@@ -2080,6 +2568,9 @@ func _draw_warning_keys() -> void:
 
 
 func _gui_input(event: InputEvent) -> void:
+	if _explore_walk_mode:
+		_explore_gui_input(event)
+		return
 	if _route_input and not _town and not _battle_mode:
 		if event is InputEventMouseMotion:
 			_set_route_hover(_route_at(event.position))

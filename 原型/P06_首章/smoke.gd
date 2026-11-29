@@ -79,12 +79,58 @@ func start(root: Control, scenario: String) -> void:
 
 func _wait_ready() -> bool:
 	var deadline := Time.get_ticks_msec() + 15000
-	while app.client.busy and Time.get_ticks_msec() < deadline:
+	while (app.client.busy or _field_transition_pending()) and Time.get_ticks_msec() < deadline:
 		await get_tree().process_frame
-	if app.client.busy or app.client.blocked:
+	if app.client.busy or app.client.blocked or _field_transition_pending():
 		failure = "Runtime unavailable: " + app.notice.text
 		return false
 	return true
+
+
+func _field_transition_pending() -> bool:
+	return app._explore_contact_wait or (app._explore_walk_mode and app.board.stage.explore_walking()) \
+		or (app.view.get("phase") == "EXPLORE" and app.board._terminal_version >= 0)
+
+
+func _open_explore_control(key: String) -> void:
+	if not app._explore_walk_mode or app.command_buttons.has(key) or app.settings_open:
+		return
+	if key in ["field-gear", "field-skills", "plan-clear"] or key.begins_with("plan ") \
+			or key.begins_with("gear-member-") or key.begins_with("book-member-"):
+		app._explore_hud_action("explore-team")
+	elif key == "return-menu":
+		app._explore_hud_action("explore-menu")
+	elif app._explore_panel != "site" and app._explore_has_site_panel():
+		app._open_explore_site_panel()
+	# The side drawer starts offscreen and reaches its final hit boxes after the entrance tween.
+	if app._explore_ui._drawer_tween != null and app._explore_ui._drawer_tween.is_running():
+		await app._explore_ui._drawer_tween.finished
+
+
+func _explore_route_command(site: String) -> bool:
+	var before := int(app.client.frame.state_version)
+	var discovered: bool = app.board.map_data.get("objects", []).any(func(entry: Dictionary): return entry.id == site)
+	if discovered and mouse and DisplayServer.get_name() != "headless":
+		_key(KEY_M, true)
+		_key(KEY_M, false)
+		if not await _wait_until(func(): return app._explore_ui._map_sites.has(site) and app._explore_ui._drawer_progress >= 0.999, 2000):
+			failure = "Discovered shortcut did not appear in the atlas: " + site
+			return false
+		var map: Control = app._explore_ui._map_body
+		var hit: Rect2 = app._explore_ui._map_sites[site][0]
+		var point := map.get_viewport().get_final_transform() * map.get_global_transform() * hit.get_center()
+		_mouse_motion(point, Vector2.ZERO, false)
+		_mouse(point, true)
+		_mouse(point, false)
+		map_steps.append(site)
+	else:
+		# Legacy traversal lets the campaign fixture reach undiscovered regions quickly.
+		# Direct mouse walking and station visibility are covered by the field probes.
+		app._request_explore_shortcut(site)
+	if not await _wait_until(func(): return app.client.busy or int(app.client.frame.state_version) > before, 3000):
+		failure = "Route shortcut was not submitted: " + site
+		return false
+	return await _wait_ready()
 
 
 func _action_controls() -> Dictionary:
@@ -95,6 +141,9 @@ func _press(key: String, accept_confirmation := true) -> bool:
 	if not failure.is_empty():
 		return false
 	await get_tree().process_frame
+	if app._explore_walk_mode and key.begins_with("move "):
+		return await _explore_route_command(key.get_slice(" ", 1))
+	await _open_explore_control(key)
 	if app.town_tab == "roster" and app.view.get("phase") == "TOWN" and not app.command_buttons.has(key):
 		var parts := key.split(" ")
 		if parts[0] == "squad" and parts.size() == 3 and parts[2] == "on":
@@ -105,6 +154,8 @@ func _press(key: String, accept_confirmation := true) -> bool:
 		if sections.has(parts[0]) and app.command_buttons.has(sections[parts[0]]):
 			if not await _press(sections[parts[0]]):
 				return false
+	if app._explore_walk_mode and app._explore_ui._drawer_tween != null and app._explore_ui._drawer_tween.is_running():
+		await app._explore_ui._drawer_tween.finished
 	var button: Variant = _action_controls().get(key)
 	if not button is Button or button.disabled:
 		failure = "Unavailable control: %s at %s keys %s" % [key, app.view.get("site"), app.command_buttons.keys()]
@@ -317,30 +368,28 @@ func _project_row_has(key: String, title: String, status := "") -> bool:
 
 
 func _check_map_blockers() -> bool:
-	var anchor := _route_anchor("B_MATERIAL")
-	if anchor == Vector2.INF or app.board._route_at(anchor) != "B_MATERIAL":
-		failure = "The discovered materials stop is not a clickable neighboring map site"
+	if not app._explore_walk_mode:
+		failure = "The continuous walk field was not active"
 		return false
-	if _route_anchor("D") != Vector2.INF or not app.command_buttons.has("move D"):
-		failure = "The undiscovered overlook was exposed or cannot be approached from the route list"
+	_key(KEY_M, true)
+	_key(KEY_M, false)
+	if not await _wait_until(func(): return app._explore_ui._map_sites.has("B_MATERIAL"), 1500):
+		failure = "The discovered materials stop is missing from the atlas shortcuts"
+		return false
+	if app._explore_ui._map_sites.has("D") or app._explore_ui._map_sites.has("A"):
+		failure = "The atlas exposed an undiscovered or non-neighboring shortcut"
 		return false
 	await _capture("route-adjacent")
 	var version: int = app.client.frame.state_version
-	var unreachable := _route_anchor("A")
-	if unreachable == Vector2.INF or not app.board._route_at(unreachable).is_empty():
-		failure = "The former contact at A is no longer a blocked map test site"
-		return false
-	_click_board(unreachable)
+	_key(KEY_M, true)
+	_key(KEY_M, false)
 	await get_tree().process_frame
-	if app.client.frame.state_version != version or app.client.busy:
-		failure = "Clicking a non-neighboring map site submitted an action"
-		return false
 	if not await _press("settings"):
 		return false
-	_click_board(anchor)
+	_click_board(app.board._explore_origin)
 	await get_tree().process_frame
 	if app.client.frame.state_version != version or app.client.busy or not app.settings_open:
-		failure = "Clicking the map behind Settings submitted an action"
+		failure = "Clicking the field behind Settings submitted an action"
 		return false
 	return await _press("settings-back")
 
@@ -2123,8 +2172,9 @@ func _fortress_frame() -> bool:
 		failure = "Fortress landmark is missing: " + mark
 		return false
 	if phase == "map":
-		if app.board._field_art == null or app.board._field_art.resource_path != "res://assets/fortress/route_ink_map.png":
-			failure = "The fortress route did not use its own map backing: " + mark
+		if not app._explore_walk_mode or app._explore_ui._map_art == null \
+				or app._explore_ui._map_art.resource_path != "res://assets/fortress/route_ink_map.png":
+			failure = "The fortress atlas did not use its own map backing: " + mark
 			return false
 		var known: Array = app.board.map_data.get("objects", []).map(func(entry): return entry.id)
 		for part in stage.scenery:
@@ -3113,38 +3163,31 @@ func _check_wetland_map_review() -> void:
 	var site: String = app.view.get("site", "")
 	var counts := {"I": 1, "S": 5, "X": 10}
 	var objects: Array = board.map_data.get("objects", [])
-	if board._field_art == null or board._field_art.resource_path != "res://assets/wetland/route_ink_map.png" \
-			or not board._has_route_art() or not board._route_input or objects.size() != counts.get(site):
-		failure = "The wetland map art or site discovery did not match the saved route"
+	if not app._explore_walk_mode or app._explore_ui._map_art == null \
+			or app._explore_ui._map_art.resource_path != "res://assets/wetland/route_ink_map.png" \
+			or objects.size() != counts.get(site):
+		failure = "The wetland atlas or site discovery did not match the saved route"
 		return
 	side_checks["wetland_map"] = {"visible_sites": objects.map(func(entry: Dictionary) -> String: return entry.id),
 		"font_px": board.impact_font_size, "large_type": app.settings["大字"]}
+	_key(KEY_M, true)
+	_key(KEY_M, false)
+	await get_tree().process_frame
+	if app._explore_panel != "map":
+		failure = "The wetland atlas did not respond to M"
+		return
 	await _capture("wetland-map-" + site)
 	if site == "I" or "--wetland-map-click" not in OS.get_cmdline_user_args():
 		return
-	var version: int = app.client.frame.state_version
-	var distant := _route_anchor("I")
-	if distant == Vector2.INF or not board._route_at(distant).is_empty():
-		failure = "The distant south landing is clickable at the wrong route position"
-		return
-	_click_board(distant)
-	await get_tree().process_frame
-	if app.client.busy or app.client.frame.state_version != version:
-		failure = "A click on a non-neighboring wetland site submitted a move"
-		return
 	var destination := "V" if site == "S" else "G"
-	var matches: Array = objects.filter(func(row: Dictionary) -> bool: return row.id == destination)
-	if matches.is_empty():
-		failure = "The neighboring wetland site is absent from the map"
+	if not await _wait_until(func(): return app._explore_ui._map_sites.has(destination), 1500) or app._explore_ui._map_sites.has("I"):
+		failure = "Wetland atlas did not distinguish reachable and distant locations"
 		return
-	var entry: Dictionary = matches.front()
-	var label: Rect2 = board._route_label_box(destination, _route_anchor(destination), board._route_label(entry))
-	var point := Vector2(label.end.x - 4.0, label.get_center().y)
-	if board._route_at(point) != destination or not await _command("move " + destination, point):
-		failure = "The neighboring wetland site label did not submit a move"
-		return
-	if map_steps.is_empty() or map_steps.back() != destination or app.view.get("site") != destination:
-		failure = "The wetland move bypassed the visible map label"
+	_key(KEY_M, true)
+	_key(KEY_M, false)
+	if not await _command("move " + destination) or map_steps.is_empty() or map_steps.back() != destination \
+			or app.view.get("site") != destination:
+		failure = "The wetland move bypassed the visible atlas label"
 		return
 	side_checks["wetland_map"]["clicked_label"] = destination
 	await _capture("wetland-map-" + destination + "-after-click")
@@ -3412,95 +3455,41 @@ func _check_board_annotation_clicks(keys: Array, version: int, signature: String
 
 
 func _check_overlook_review() -> void:
-	var stage = app.board.stage
-	if app.view.get("observation") != null \
-			or not await _wait_until(func(): return stage.scenery.has("D"), 8000):
-		failure = "The overlook did not open at the unrecorded landmark"
-		return
 	var board = app.board
-	var artwork: Rect2 = board._overlook_bounds()
+	if not app._explore_walk_mode or app.view.get("observation") != null \
+			or not await _wait_until(func(): return board.stage.scenery.has("D"), 8000):
+		failure = "The unrecorded overlook did not open in the walk field"
+		return
 	var art_path := "res://assets/gray_oak/overlook_cleared.png" if board._root_cleared() \
 		else "res://assets/gray_oak/overlook_brushes.png"
-	if board._overlook_art == null or board._overlook_art.resource_path != art_path:
-		failure = "The overlook picture did not match Rootmouth's actual cleared state"
-		return
-	if board._field_art == null or board._field_art.resource_path != "res://assets/gray_oak/route_ink_map.png":
-		failure = "The Gray Oak route map did not use its woodland backdrop"
-		return
-	for entry: Dictionary in board.map_data.get("objects", []):
-		if board._point(entry.position).x < artwork.end.x + 20.0:
-			failure = "A route pin overlaps the overlook view"
-			return
 	var before := int(app.client.frame.state_version)
 	side_checks["root_cleared_at_overlook"] = board._root_cleared()
 	side_checks["overlook_art"] = art_path
 	await _capture("overlook-before")
-	_click_board(artwork.get_center())
+	_key(KEY_E, true)
+	_key(KEY_E, false)
 	await get_tree().process_frame
-	var caption := "根口已清理" if board._root_cleared() else "旧路上有两团枝影"
-	if not app._overlook_mat.visible or app._overlook_picture.texture != board._overlook_art \
-			or app._overlook_picture.size.y <= artwork.size.y or not _panel_has(caption) \
-			or app.command_buttons.has("move C") or app.client.busy or int(app.client.frame.state_version) != before:
-		failure = "Opening the larger overlook changed the route, lost its illustration, or supplied the wrong description"
+	var picture: Array = app.actions.find_children("*", "TextureRect", false, false)
+	if app._explore_panel != "site" or picture.is_empty() or picture[0].texture == null \
+			or picture[0].texture.resource_path != art_path or int(app.client.frame.state_version) != before:
+		failure = "Opening the overlook changed the save or lost its illustration"
 		return
 	await _capture("overlook-inspect")
 	_key(KEY_ESCAPE, true)
 	_key(KEY_ESCAPE, false)
-	if not await _wait_focus("overlook-inspect") or app._overlook_mat.visible or not await _press("overlook-inspect"):
-		failure = "The enlarged overlook could not be closed with Escape and reopened from the route list"
+	await get_tree().process_frame
+	if not app._explore_panel.is_empty() or not await _command("tutorial observe"):
 		return
-	var record_here := "--record-from-overlook" in OS.get_cmdline_user_args()
-	if not record_here and not await _press("overlook-back"):
+	if not app.view.get("observation") is Dictionary or app.command_buttons.has("tutorial observe"):
+		failure = "The recorded observation was lost or could be submitted twice"
 		return
-	if int(app.client.frame.state_version) != before or not await _command("tutorial observe"):
-		return
-	if record_here:
-		if not app._overlook_mat.visible or not _panel_has(app.view.observation.observed) or app.command_buttons.has("tutorial observe"):
-			failure = "A recorded close inspection was lost or could be submitted twice"
-			return
-		await _capture("overlook-inspect-recorded")
-		if not await _press("overlook-back"):
-			return
-	else:
-		if not await _press("overlook-inspect") or not _panel_has(app.view.observation.observed) or not await _press("overlook-back"):
-			failure = "The map observation did not reach the large inspection"
-			return
-	if int(app.client.frame.state_version) != before + 1 or app._overlook_picture.texture != null:
-		failure = "Leaving the inspection wrote another action or retained the enlarged picture"
-		return
-	side_checks["recorded_in_enlarged_view"] = record_here
-	var entries: Array = app.board.map_data.get("objects", [])
-	var overlook: Array = entries.filter(func(entry): return entry.id == "D")
-	if overlook.size() != 1 or app.board._route_label(overlook[0]) != "远眺 · 已记录":
-		failure = "The map label did not reflect the committed observation"
-		return
-	var next_step := "本趟还缺根口战胜利" if not board._root_cleared() else "两战和远眺记录已齐"
+	var next_step := "两战和远眺记录已齐" if board._root_cleared() else "本趟还缺"
 	if not _panel_has(next_step) or not _panel_has("请许苇"):
-		failure = "The overlook did not say whether the party could deliver its investigation"
+		failure = "The overlook did not state the next investigation step"
 		return
 	side_checks["overlook_next_step"] = next_step
 	await _capture("overlook-recorded")
-	var stops: Array = entries.filter(func(entry): return entry.id == "C")
-	if stops.size() != 1:
-		failure = "The already discovered rest stop was missing"
-		return
-	var entry: Dictionary = stops[0]
-	var anchor: Vector2 = app.board._point(entry.position)
-	var bounds: Rect2 = app.board._route_label_box(entry.id, anchor, app.board._route_label(entry))
-	var point := Vector2(bounds.end.x - 1, bounds.get_center().y)
-	var distance := point.distance_to(anchor)
-	if distance <= 20.0 or app.board._route_at(point) != "C":
-		failure = "The route caption did not extend the normal pin target"
-		return
-	var version: int = app.client.frame.state_version
-	_click_board(point)
-	await get_tree().process_frame
-	if not await _wait_ready() or int(app.client.frame.state_version) != version + 1 or app.view.site != "C" \
-			or board._overlook_width != 0.0:
-		failure = "Clicking the route caption did not commit one allowed movement"
-		return
-	steps.append({"command": "move C", "version": version + 1, "digest": app.client.frame.state_digest})
-	side_checks["route_caption_click_px_from_pin"] = distance
+	await _command("move C")
 
 
 func _check_live_dialogue() -> void:
@@ -5882,12 +5871,26 @@ func _repeat_input() -> void:
 func _contact() -> void:
 	if not await _commands(["move A", "retreat"]):
 		return
-	for key in app.command_buttons.keys():
-		if key.begins_with("walkto "):
-			if await _commands([key, "interact I", "return CONFIRM"]) and app.view.get("complete"):
-				failure = "Avoiding a fight completed the investigation"
-			return
-	failure = "Cannot return to the entrance from the contact boundary"
+	var board = app.board
+	var entries: Array = board.map_data.get("objects", []).filter(func(entry: Dictionary): return entry.id == "I")
+	if not app._explore_walk_mode or entries.is_empty():
+		failure = "Cannot return to the entrance from the contact boundary"
+		return
+	var cell: Vector2i = app.Board.cell_index(entries[0].position)
+	var previous := int(app.client.frame.state_version)
+	app._request_explore_walk(cell)
+	if not await _wait_ready() or app.client.frame.state_version != previous + 1 or not "I" in app.view.route.nearby:
+		failure = "Returning along the known road did not put the entrance in interaction range"
+		return
+	_key(KEY_E, true)
+	_key(KEY_E, false)
+	if not await _wait_until(func(): return app.view.get("site") == "I", 2000) \
+			or not await _wait_ready() or not await _command("return CONFIRM"):
+		if failure.is_empty():
+			failure = "Could not interact at the entrance and return safely"
+		return
+	if app.view.get("complete"):
+		failure = "Avoiding a fight completed the investigation"
 
 
 func _accessibility() -> void:

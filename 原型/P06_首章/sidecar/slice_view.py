@@ -925,6 +925,9 @@ def route_view(game):
     can_heal = any(0 < m['hp'] < m['stats']['hp'] for m in state['party'])
     next_regions = game.next_regions() if exit_ready and state['mission'] != 'TUTORIAL' else []
     labels = {n['id']: n['name'] for n in layout['nodes']}
+    if state['mission'] == 'TUTORIAL':
+        labels.update(I='入口', A='林道接敌', B_SUPPORT='护运站', B_MATERIAL='材料匣',
+                      C='歇脚点', D='远眺点', G='根口', X='归路')
     encounter = game.manifest_region['encounters'].get(here) if blocked else None
     actions = dict.fromkeys(neighbors, 'move')
     if here is None:
@@ -932,6 +935,7 @@ def route_view(game):
     return {'neighbors': neighbors, 'nearby': nearby, 'map_actions': actions, 'contact_pending': blocked,
             'links': [edge for edge in layout['edges'] if all(x in details['objects_seen'] for x in edge)],
             'lit_cells': lit_cells,
+            'map_bounds': list(space.bounds(details)) if state['phase'] == 'EXPLORE' else [],
             'safe_return': state['phase'] == 'EXPLORE' and (here == 'I' or exit_ready),
             'site_names': labels,
             'deployment_error': deployment_error(game, encounter['board_id']) if encounter else '',
@@ -2457,7 +2461,7 @@ def make_presentation(game, ledger, primary, *, battle_board=None, committed_sav
         field = region_space.public(game)
         if field is not None:
             map_fields = ('version', 'position', 'facing', 'steps', 'cells', 'objects',
-                          'contact', 'deploy_cells', 'battle_cells', 'summary')
+                          'contact', 'deploy_cells', 'battle_cells', 'summary', 'last_walk')
             board = {key: field[key] for key in map_fields}
             binding = field['battle_binding']
             if field['battle_cells'] and binding and (binding['board_id'] in HUNT_BOARD_ART
