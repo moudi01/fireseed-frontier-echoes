@@ -15,11 +15,14 @@ var _speaker: Label
 var _body: Label
 var _stamp: Label
 var _portrait: TextureRect
+var _illustration_frame: PanelContainer
+var _illustration: TextureRect
 var _reader: VBoxContainer
 var _header: VBoxContainer
 var _portrait_frame: PanelContainer
 var _controls: HBoxContainer
-var _options: HBoxContainer
+var _options: GridContainer
+var _choice_scroll: ScrollContainer
 var _hint: Label
 var _serif: Font
 var _sans: Font
@@ -47,6 +50,24 @@ func compose(serif: Font, sans: Font) -> void:
 	_title = _label(_header, Color("d3b38b"))
 	_location = _label(_header, IVORY, true, Color("f3ead8"), Color("b9a383"))
 	_rule(_header, false)
+
+	_illustration_frame = PanelContainer.new()
+	_illustration_frame.mouse_filter = MOUSE_FILTER_IGNORE
+	var plate := StyleBoxFlat.new()
+	plate.bg_color = Color("1f160e")
+	plate.border_color = Color("947353")
+	plate.set_border_width_all(1)
+	plate.shadow_color = Color("0b0806a3")
+	plate.shadow_size = 6
+	plate.shadow_offset = Vector2(0, 2)
+	_illustration_frame.add_theme_stylebox_override("panel", plate)
+	add_child(_illustration_frame)
+	_illustration = TextureRect.new()
+	_illustration.mouse_filter = MOUSE_FILTER_IGNORE
+	_illustration.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_illustration.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_illustration_frame.add_child(_illustration)
+	_illustration_frame.hide()
 
 	_reader = VBoxContainer.new()
 	_reader.mouse_filter = MOUSE_FILTER_IGNORE
@@ -100,12 +121,19 @@ func compose(serif: Font, sans: Font) -> void:
 	spacer.size_flags_horizontal = SIZE_EXPAND_FILL
 	_controls.add_child(spacer)
 	_button(_controls, "点击继续 ▸", "next", _next)
-	_options = HBoxContainer.new()
+	_choice_scroll = ScrollContainer.new()
+	_choice_scroll.follow_focus = true
+	_choice_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_choice_scroll.get_v_scroll_bar().theme_type_variation = &"FieldScroll"
+	_reader.add_child(_choice_scroll)
+	_choice_scroll.hide()
+	_options = GridContainer.new()
 	_options.mouse_filter = MOUSE_FILTER_IGNORE
-	_options.alignment = BoxContainer.ALIGNMENT_END
-	_options.add_theme_constant_override("separation", 10)
+	_options.add_theme_constant_override("h_separation", 10)
+	_options.add_theme_constant_override("v_separation", 7)
 	_controls.add_child(_options)
-	_reader.minimum_size_changed.connect(_place_reader)
+	_reader.minimum_size_changed.connect(_place_reader, CONNECT_DEFERRED)
+	_header.minimum_size_changed.connect(_place_reader, CONNECT_DEFERRED)
 	resized.connect(_layout)
 	hide()
 
@@ -134,7 +162,7 @@ func show_error(message: String, scene: Dictionary) -> void:
 	if not scene.is_empty():
 		_scene = scene
 		_index = _scene.lines.size() - 1
-	_update_controls(message)
+	_render_line(message)
 
 
 func dismiss() -> void:
@@ -157,6 +185,8 @@ func reset() -> void:
 		_fade.kill()
 	hide()
 	_scene = {}
+	_illustration.texture = null
+	_illustration_frame.hide()
 	_working = false
 	_closing = false
 
@@ -183,7 +213,8 @@ func handle_key(event: InputEvent) -> bool:
 
 
 func _gui_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT 			and event.pressed and not event.double_click and _reader.get_rect().has_point(event.position):
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT \
+			and event.pressed and not event.double_click and _reader.get_rect().has_point(event.position):
 		_next()
 	accept_event()
 
@@ -206,7 +237,7 @@ func _previous() -> void:
 
 
 func _choose(action: Dictionary) -> void:
-	if not _working and not _closing and action.enabled:
+	if not _working and not _closing and action.get("enabled", true):
 		choice_selected.emit(action)
 
 
@@ -214,8 +245,9 @@ func _at_choices() -> bool:
 	return _index == _scene.get("lines", []).size() - 1 and not _scene.get("choices", []).is_empty()
 
 
-func _render_line() -> void:
+func _render_line(message := "") -> void:
 	var line: Dictionary = _scene.lines[_index]
+	_illustration.texture = _scene.get("illustration") as Texture2D
 	_title.text = "◆  " + _scene.title
 	_location.text = line.location
 	_speaker.text = line.speaker
@@ -230,8 +262,7 @@ func _render_line() -> void:
 	_portrait.visible = portrait != null
 	_stamp.visible = not _portrait.visible
 	_stamp.text = str(line.speaker).left(1)
-	_update_controls()
-	_layout()
+	_update_controls(message)
 
 
 func _update_controls(message := "") -> void:
@@ -248,26 +279,37 @@ func _update_controls(message := "") -> void:
 	buttons.next.text = "完成阅读 ▸" if _index == _scene.lines.size() - 1 else "点击继续 ▸"
 	var focus: Button = buttons.next
 	var hints: PackedStringArray = []
+	_options.visible = ending
 	if ending:
 		focus = null
 		for choice: Dictionary in _scene.choices:
-			var secondary: bool = choice.command == "close"
-			var key := "choice-close" if secondary else "choice-" + " ".join([choice.command] + choice.args)
-			var button := _button(_options, choice.label, key, _choose.bind(choice), choice.primary)
-			button.disabled = _working or not choice.enabled
+			var command: String = choice.get("command", "")
+			var secondary: bool = choice.get("close_only", false) or command == "close"
+			var key: String = choice.get("key", "choice-close" if secondary else "choice-" + " ".join([command] + choice.get("args", [])))
+			var button := _button(_options, choice.label, key, _choose.bind(choice), choice.get("primary", false))
+			button.clip_text = true
+			button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			button.tooltip_text = choice.label
+			button.disabled = _working or not choice.get("enabled", true)
 			if secondary:
 				_options.move_child(button, 0)
-			if not choice.hint.is_empty():
-				hints.append(choice.hint)
-			if not button.disabled and (focus == null or secondary):
+			var hint: String = choice.get("hint", "")
+			if not hint.is_empty():
+				hints.append(hint)
+			if not button.disabled and (focus == null or choice.get("focus_default", secondary)):
 				focus = button
 	if not message.is_empty():
 		hints.append(message)
 	_hint.text = "   ".join(hints)
 	_hint.visible = not _hint.text.is_empty()
-	if focus != null and not _working:
-		focus.grab_focus.call_deferred()
 	_layout()
+	if focus != null and not _working:
+		_focus_choice.call_deferred(focus)
+
+
+func _focus_choice(button: Button) -> void:
+	if is_instance_valid(button) and button.is_visible_in_tree() and not button.disabled:
+		button.grab_focus()
 
 
 func _layout() -> void:
@@ -283,21 +325,68 @@ func _layout() -> void:
 	_font_size(_stamp, 36, unit)
 	_font_size(_hint, 18 if _large else 15, unit)
 	_portrait_frame.custom_minimum_size = Vector2.ONE * roundf((92.0 if _large else 78.0) * unit)
-	for button: Button in buttons.values():
-		var px := maxi(12, roundi((18.0 if _large else 16.0) * unit))
-		button.add_theme_font_size_override("font_size", px)
-		var label_width := _sans.get_string_size(button.text, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x
-		button.custom_minimum_size = Vector2(ceilf(label_width + 24.0 * unit), maxi(30, roundi(40.0 * unit)))
+	_layout_choices(unit)
 	_place_reader()
 
 
+func _layout_choices(unit: float) -> void:
+	var available := minf(size.x * 0.84, 1100.0 * unit)
+	var px := maxi(12, roundi((18.0 if _large else 16.0) * unit))
+	var row_height := maxf(30.0, roundf(40.0 * unit))
+	var widths := {}
+	for button: Button in buttons.values():
+		button.add_theme_font_size_override("font_size", px)
+		widths[button] = ceilf(_sans.get_string_size(button.text, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x + 24.0 * unit)
+		button.custom_minimum_size = Vector2(widths[button], row_height)
+		button.size_flags_horizontal = SIZE_FILL
+	var choices := _options.get_children()
+	var inline_width: float = widths[buttons.previous] + _controls.get_theme_constant("separation") * 3.0
+	for button: Button in choices:
+		inline_width += widths[button] + _options.get_theme_constant("h_separation")
+	var grid := choices.size() > 3 or inline_width > available
+	var target: Container = _choice_scroll if grid else _controls
+	if _options.get_parent() != target:
+		_options.reparent(target, false)
+	_options.size_flags_horizontal = SIZE_EXPAND_FILL if grid else SIZE_FILL
+	_options.columns = clampi(choices.size(), 1, (3 if available >= 760.0 else 2) if grid else 3)
+	_choice_scroll.visible = grid and not choices.is_empty()
+	if not _choice_scroll.visible:
+		return
+	for button: Button in choices:
+		button.custom_minimum_size.x = 0.0
+		button.size_flags_horizontal = SIZE_EXPAND_FILL
+	var rows := ceili(float(choices.size()) / _options.columns)
+	var gap := float(_options.get_theme_constant("v_separation"))
+	_choice_scroll.custom_minimum_size.y = minf(rows * (row_height + gap) - gap, floorf(size.y * 0.27))
+
+
 func _place_reader() -> void:
+	if not visible or _reader == null:
+		return
 	var unit := clampf(minf(size.x / 1280.0, size.y / 720.0), 0.48, 1.4)
 	var width := roundf(minf(size.x * 0.84, 1100.0 * unit))
 	var height := _reader.get_combined_minimum_size().y
 	_reader.size = Vector2(width, height)
 	_reader.position = Vector2(roundf((size.x - width) * 0.5),
 		roundf(size.y - height - maxf(26.0, 62.0 * unit)))
+	_place_illustration(unit)
+
+
+func _place_illustration(unit: float) -> void:
+	var texture := _illustration.texture
+	if texture == null:
+		_illustration_frame.hide()
+		return
+	var top := _header.position.y + _header.get_combined_minimum_size().y + 14.0 * unit
+	var bottom := _reader.position.y - 22.0 * unit
+	var available := Vector2(minf(size.x * 0.72, 760.0 * unit), bottom - top) - Vector2(2, 2)
+	_illustration_frame.visible = available.y >= 36.0
+	if not _illustration_frame.visible:
+		return
+	var natural := texture.get_size()
+	var fitted := (natural * minf(available.x / natural.x, available.y / natural.y)).floor() + Vector2(2, 2)
+	_illustration_frame.size = fitted
+	_illustration_frame.position = Vector2((size.x - fitted.x) * 0.5, (top + bottom - fitted.y) * 0.5).round()
 
 
 func _button(parent: Control, label: String, key: String, handler: Callable, primary := false) -> Button:

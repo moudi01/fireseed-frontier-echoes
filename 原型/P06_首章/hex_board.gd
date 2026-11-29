@@ -166,6 +166,7 @@ const EXPLORE_GROUND := {
 
 var _explore_enabled := false
 var _explore_walk_mode := false
+var _explore_event_active := false
 var _explore_accept_input := false
 var _camera_world_pos := Vector2.ZERO
 var _explore_lead := Vector2.ZERO
@@ -198,7 +199,7 @@ var _route_hover := ""
 var _route_press := ""
 
 const TEXT := Color("e9dbc0")
-const MUTED := Color("98ada5")
+const MUTED := Color("b7a284")
 const ACCENT := Color("e7bd75")
 const DANGER := Color("f6a073")
 const WATER_TERRAIN_STYLES := {
@@ -572,6 +573,13 @@ func reset_battle_presentation() -> void:
 	stage.clear_battle()
 
 
+func set_explore_event_active(active: bool) -> void:
+	if _explore_event_active == active:
+		return
+	_explore_event_active = active
+	_overlay.queue_redraw()
+
+
 func set_explore_mode(enabled: bool, accepts_input: bool) -> void:
 	_explore_enabled = enabled
 	_explore_accept_input = accepts_input
@@ -934,6 +942,8 @@ func _draw_explore_path() -> void:
 
 func _draw_explore_landmarks() -> void:
 	_explore_marks.clear()
+	if _explore_event_active:
+		return
 	var ui := font if font != null else get_theme_default_font()
 	var px := 19 if impact_font_size > 15 else 16
 	for entry: Dictionary in map_data.get("objects", []):
@@ -1399,7 +1409,7 @@ func _draw_terrain() -> void:
 		return
 	var rect := Rect2(Vector2.ZERO, size)
 	var fortress: bool = not _town and slice.get("region") == "RG02"
-	var backdrop := Color("231c17") if _contact_dock_ratio > 0.0 else (Color("252522") if fortress else Color("101d20"))
+	var backdrop := Color("231c17") if _contact_dock_ratio > 0.0 else (Color("252522") if fortress else Color("221a13"))
 	_terrain.draw_rect(rect, backdrop)
 	if slice.get("phase") == "MISSING_SEARCH":
 		return
@@ -1419,12 +1429,12 @@ func _draw_terrain() -> void:
 			and not (fortress and _battle_mode):
 		for y in range(32, int(size.y), 36):
 			for x in range(24, int(size.x), 40):
-				_terrain.draw_circle(Vector2(x, y), 1.0, Color("3b382f") if fortress else Color("233335"))
+				_terrain.draw_circle(Vector2(x, y), 1.0, Color("3b382f") if fortress else Color("49382b"))
 	if _overlook_width > 53.0:
 		OverlookGround.paint(_terrain, _overlook_bounds(), _root_cleared(), font, _overlook_art, impact_font_size > 15)
 	if _contact_dock_ratio == 0.0 and not (_town_yard and _town_full_bleed):
 		var painted_field := _field_art != null and not _has_route_art()
-		_terrain.draw_rect(rect.grow(-4 if painted_field else -14), Color("554a38") if fortress else Color("314343"), false, 1)
+		_terrain.draw_rect(rect.grow(-4 if painted_field else -14), Color("554a38"), false, 1)
 	if _battle_mode:
 		if _field_art != null and (slice.get("region") == "RG07" or _field_art.resource_path == GRAY_OAK_ROUTE_FIELDS.B1):
 			_draw_water_and_bridges()
@@ -2145,7 +2155,7 @@ func _draw_unit_marker(id: String) -> void:
 	var sideways: bool = style.get("sideways", false)
 	var ry := radius * 0.64 if sideways else radius
 	var rx := radius * 1.05 if sideways else radius
-	var ink := DANGER if style.enemy else Color("95dbca")
+	var ink := DANGER if style.enemy else Color("b3bc8c")
 	var rim := Color(0.54, 0.56, 0.55, 0.42) if style.down else ink
 	if style.modelled or style.get("loading", false):
 		var loading_only: bool = not style.modelled and style.get("loading", false)
@@ -2213,7 +2223,7 @@ func _draw_unit_label(id: String) -> void:
 			widths[token] = font.get_string_size(token, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x
 		var width: float = widths[token]
 		var baseline := Vector2(-width * 0.5, 5)
-		var color := Color("132221")
+		var color := Color("21190f")
 		if style.modelled:
 			var plate := Rect2(baseline.x - 3.0, foot_gap, width + 6.0, px + 3.0)
 			marker.label_box = plate
@@ -2224,9 +2234,9 @@ func _draw_unit_label(id: String) -> void:
 				color = Color(0.70, 0.65, 0.63, 0.56) if style.enemy else Color(0.63, 0.70, 0.68, 0.56)
 			else:
 				item.draw_rect(plate, Color(0.14, 0.11, 0.09, 0.90))
-				var rim := Color("f6a073", 0.48) if style.enemy else Color("95dbca", 0.42)
+				var rim := Color("f6a073", 0.48) if style.enemy else Color("b3bc8c", 0.42)
 				item.draw_rect(plate, rim, false, 1.0)
-				color = Color("ffd6bd") if style.enemy else Color("cff5e8")
+				color = Color("ffd6bd") if style.enemy else Color("e8dbbc")
 			baseline.y = plate.get_center().y + (font.get_ascent(px) - font.get_descent(px)) * 0.5
 			gauge_y = plate.end.y + 2.0
 		else:
@@ -2241,9 +2251,9 @@ func _draw_unit_label(id: String) -> void:
 	elif style.health >= 0.0:
 		var width := clampf(radius * 2.55, 28.0, 42.0)
 		var gauge := Rect2(-width * 0.5, gauge_y, width, 5.0)
-		item.draw_rect(gauge.grow(1.0), Color("0e1617"))
-		item.draw_rect(gauge, Color("455050"))
-		item.draw_rect(Rect2(gauge.position, Vector2(width * style.health, gauge.size.y)), DANGER if style.enemy else Color("95dbca"))
+		item.draw_rect(gauge.grow(1.0), Color("1c140e"))
+		item.draw_rect(gauge, Color("554738"))
+		item.draw_rect(Rect2(gauge.position, Vector2(width * style.health, gauge.size.y)), DANGER if style.enemy else Color("b3bc8c"))
 		extent = extent.merge(gauge.grow(1.0)) if extent.has_area() else gauge.grow(1.0)
 	marker.label_extent = extent
 

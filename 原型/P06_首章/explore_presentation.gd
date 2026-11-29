@@ -25,6 +25,7 @@ var _header: ColorRect
 var _location: Label
 var _resources: Label
 var _materials: Label
+var _footer_backplate: Panel
 var _footer: Label
 var _menu: HBoxContainer
 var _goal: Button
@@ -48,6 +49,7 @@ var _map_hover := ""
 var _map_down := ""
 var _modal := ""
 var _busy := false
+var _event_active := false
 var _large := false
 var _reduced := false
 var _folded := false
@@ -71,6 +73,14 @@ func compose(serif: Font, sans: Font) -> void:
 	world = _region(self)
 	world.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_header = _wash(self, 0)
+	_footer_backplate = Panel.new()
+	_footer_backplate.mouse_filter = MOUSE_FILTER_IGNORE
+	var footer_style := StyleBoxFlat.new()
+	footer_style.bg_color = Color("150f0a99")
+	footer_style.set_corner_radius_all(8)
+	_footer_backplate.add_theme_stylebox_override("panel", footer_style)
+	add_child(_footer_backplate)
+	_footer_backplate.hide()
 	_footer = _label(self, "WASD / 点击地面 移动    E 交互    M 路线图    Esc 菜单", MUTED)
 	_footer.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_location = _label(self, "", Color.WHITE, true)
@@ -247,7 +257,10 @@ func present(header: Dictionary, field: Dictionary, route: Dictionary, art_path:
 	_footer.text = "点击士兵 检视    拖动 调整阵位    Esc 菜单" if _contact else (
 		"WASD / 点击地面 移动    E 交互    M 路线图    Esc 菜单")
 	_footer.add_theme_color_override("font_color", PAPER if _contact else MUTED)
-	_footer.add_theme_constant_override("outline_size", 4 if _contact else 2)
+	_footer.add_theme_color_override("font_outline_color", Color("100a06") if _contact else OUTLINE)
+	_footer.add_theme_constant_override("outline_size", 3 if _contact else 2)
+	_footer.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT if _contact else HORIZONTAL_ALIGNMENT_RIGHT
+	_footer_backplate.visible = _contact and not _event_active
 	_goal.mouse_filter = MOUSE_FILTER_IGNORE if _contact else MOUSE_FILTER_STOP
 	_goal.focus_mode = FOCUS_NONE if _contact else FOCUS_ALL
 	_goal.mouse_default_cursor_shape = CURSOR_ARROW if _contact else CURSOR_POINTING_HAND
@@ -281,7 +294,7 @@ func show_panel(mode: String, title: String, immediate := false, body_height := 
 	_closing_panel = _modal
 	_modal = mode
 	_map_sites.clear()
-	_mini.visible = not _contact and mode != "map"
+	_mini.visible = not _event_active and not _contact and mode != "map"
 	if not mode.is_empty():
 		hide_toast()
 	_clear_map_hover()
@@ -305,6 +318,18 @@ func resize_content(height: float) -> void:
 	if not is_equal_approx(height, _body_height):
 		_body_height = height
 		_apply_panel(_drawer_progress)
+
+
+func set_event_active(active: bool) -> void:
+	if _event_active == active:
+		return
+	_event_active = active
+	for control: Control in [_location, _goal, _resources, _materials, _menu, _footer]:
+		control.visible = not active
+	_mini.visible = not active and not _contact and _modal != "map"
+	_footer_backplate.visible = not active and _contact
+	if active:
+		hide_toast()
 
 
 func show_docks(narrative: bool) -> void:
@@ -392,9 +417,17 @@ func _layout() -> void:
 	_place(_materials, Rect2(resource_left, top + 25.0 * _unit, resource_width, 23.0 * _unit))
 	_materials.tooltip_text = _materials.text
 	_footer.add_theme_font_size_override("font_size", normal_px)
-	var field_width := size.x * (1.0 - CONTACT_DOCK_RATIO) if _contact else size.x
-	_place(_footer, Rect2(edge, size.y - 45.0 * _unit, field_width - edge * 2.0, 25.0 * _unit))
-	_mini.visible = not _contact and _modal != "map"
+	if _contact:
+		var padding := roundf(12.0 * _unit)
+		var measured := _sans.get_string_size(_footer.text, HORIZONTAL_ALIGNMENT_LEFT, -1, normal_px).x
+		var field_width := size.x * (1.0 - CONTACT_DOCK_RATIO)
+		var max_width := maxf(field_width - edge * 2.0 - padding * 2.0, 0.0)
+		var text_box := Rect2(edge + padding, size.y - 45.0 * _unit, minf(ceilf(measured) + 2.0, max_width), 25.0 * _unit)
+		_place(_footer_backplate, text_box.grow_individual(padding, 3.0 * _unit, padding, 3.0 * _unit))
+		_place(_footer, text_box)
+	else:
+		_place(_footer, Rect2(edge, size.y - 45.0 * _unit, size.x - edge * 2.0, 25.0 * _unit))
+	_mini.visible = not _event_active and not _contact and _modal != "map"
 	var map_extent := Vector2(226.0, 164.0 if not _folded else 31.0) * _unit
 	_place(_mini, Rect2(Vector2(size.x - edge - map_extent.x, top + 45.0 * _unit), map_extent))
 	_place(_small_map, Rect2(Vector2(5.0, 5.0) * _unit, Vector2(216.0, 128.0) * _unit))
