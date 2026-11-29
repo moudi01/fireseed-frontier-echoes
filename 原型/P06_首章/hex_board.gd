@@ -71,6 +71,7 @@ var coordinate_map: Dictionary = {}
 var selected_id := ""
 var battle_focus_id := ""
 var contact_enemy_id := ""
+var _contact_dock_ratio := 0.0
 var impacts: Dictionary = {}
 var impact_font_size := 15
 var show_models := true
@@ -249,6 +250,7 @@ const GRAY_OAK_CANOPIES := [
 		Vector2(0.62, 0.71), Vector2(0.69, 0.59), Vector2(0.77, 0.52), Vector2(0.86, 0.54),
 		Vector2(0.93, 0.45), Vector2(1, 0.52)],
 ]
+const EXPLORE_TREE_PROFILES := [Vector2(1.23, 0.83), Vector2(0.97, 1.03), Vector2(0.75, 1.34)]
 const GRAY_OAK_SILHOUETTE := [
 	Vector2(-0.13, 0), Vector2(-0.16, -0.32), Vector2(-0.31, -0.47), Vector2(-0.57, -0.51),
 	Vector2(-0.73, -0.66), Vector2(-0.62, -0.82), Vector2(-0.45, -0.83), Vector2(-0.34, -0.95),
@@ -484,9 +486,8 @@ func _refresh() -> void:
 	stage.apply(snapshot if phase == "BATTLE" or terminal else {}, _restore_pose, deployment, enemies)
 	if not contact_enemy_id.is_empty():
 		stage.inspect_contact_enemy(contact_enemy_id)
-	reserve_zone.visible = _show_deployment and not _town_full_bleed
-	reserve_zone.position = Vector2(size.x * 0.067, size.y - 112.0) if _town_yard and _town_full_bleed else Vector2(30, 24)
-	if _show_deployment:
+	reserve_zone.visible = _show_deployment and not _town_full_bleed and _contact_dock_ratio == 0.0
+	if reserve_zone.visible:
 		var spent := 0
 		var reserves := 0
 		for member in deployment:
@@ -576,6 +577,14 @@ func set_explore_mode(enabled: bool, accepts_input: bool) -> void:
 	_explore_accept_input = accepts_input
 	if not accepts_input:
 		_clear_explore_hover()
+
+
+func set_contact_dock_width(ratio: float) -> void:
+	if is_equal_approx(ratio, _contact_dock_ratio):
+		return
+	_contact_dock_ratio = ratio
+	_layout_size = Vector2(-1, -1)
+	_terrain_state.clear()
 
 
 func present_contact_approach(field: Dictionary) -> void:
@@ -726,8 +735,13 @@ func _rebuild_explore_fringe() -> void:
 			var stem := cell + (3 if outward.y > 0.1 else 2) * offset
 			if not canopies.has(stem) and not _explore_cells.get(stem, {}).get("walkable", false) \
 					and _explore_noise(Vector2(stem)) > 0.49:
-				canopies[stem] = {"foot": _grid(stem.x, stem.y) + Vector2((noise - 0.5) * 0.88, (noise - 0.45) * 0.37),
-					"noise": noise}
+				var seed := Vector2(stem)
+				var shape := _explore_noise(seed + Vector2(19.7, -8.4))
+				var offset_x := _explore_noise(seed + Vector2(-2.1, 16.2)) - 0.5
+				var offset_y := _explore_noise(seed + Vector2(8.6, 3.7)) - 0.5
+				var foot := _grid(stem.x, stem.y) + Vector2(offset_x * 1.36, offset_y * 0.94)
+				canopies[stem] = {"foot": foot, "noise": shape,
+					"profile": EXPLORE_TREE_PROFILES[int(shape * EXPLORE_TREE_PROFILES.size())]}
 	_explore_fog.assign(fog_edges.values())
 	_explore_trees.assign(canopies.values())
 	_explore_trees.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.foot.y < b.foot.y)
@@ -772,7 +786,7 @@ func _draw_explore_ground() -> void:
 		var row: Dictionary = _explore_cells[cell]
 		var at := _explore_point(cell)
 		if row.visible and area.has_point(at):
-			_explore_ground_marks(row, at, _explore_noise(Vector2(cell)))
+			_explore_ground_marks(row, at, cell)
 	for point: Vector2 in _explore_fog:
 		var at := point * _scale + _center
 		if area.has_point(at):
@@ -804,7 +818,9 @@ func _draw_explore_shoulder(at: Vector2, noise: float) -> void:
 		_terrain.draw_polyline(twig, Color("483b2b96"), 1.6, true)
 
 
-func _explore_ground_marks(row: Dictionary, at: Vector2, noise: float) -> void:
+func _explore_ground_marks(row: Dictionary, at: Vector2, cell: Vector2i) -> void:
+	var seed := Vector2(cell)
+	var noise := _explore_noise(seed + Vector2(27.1, 4.3))
 	var px := _scale
 	var displaced := at + Vector2(noise - 0.55, 0.42 - noise * 0.69) * px * 0.53
 	if row.terrain_id == "SHALLOW_WATER":
@@ -822,16 +838,32 @@ func _explore_ground_marks(row: Dictionary, at: Vector2, noise: float) -> void:
 		_terrain.draw_colored_polygon(rock, Color("424638a8"))
 		_terrain.draw_colored_polygon(PackedVector2Array([rock[0], rock[1], rock[2], rock[3], displaced]),
 			Color("82836a72"))
-	else:
-		for index in 4:
-			var jitter := Vector2(fposmod(noise + index * 0.618, 1.0) - 0.5,
-				fposmod(noise * 0.55 + index * 0.37, 1.0) - 0.5)
-			var point := displaced + jitter * px
-			var leaf := Vector2(0.03 + noise * 0.05, 0.018) * px
-			_explore_stain(_terrain, _soil_brush, point, leaf,
-				Color("64554099") if index % 2 == 0 else Color("c2aa7579"))
-		if noise > 0.63:
-			_draw_explore_shoulder(displaced + Vector2(0.0, px * 0.21), noise)
+	elif row.walkable and noise < 0.33:
+		var scatter := Vector2(_explore_noise(seed + Vector2(-6.3, 4.1)),
+			_explore_noise(seed + Vector2(10.7, 9.9)))
+		var center := at + (scatter - Vector2(0.5, 0.5)) * px * 0.9
+		var shape := _explore_noise(seed + Vector2(5.6, -18.4))
+		var variation := _explore_noise(seed + Vector2(-15.6, -7.8))
+		var extent := px * lerpf(0.06, 0.18, variation)
+		var tilt := lerpf(-0.72, 0.72, scatter.x)
+		if shape < 0.44:
+			for index in 3:
+				var root := center + Vector2((index - 1) * extent * 0.36, 0.0)
+				var tip := Vector2.UP.rotated(tilt + (index - 1) * 0.37) * extent * (1.0 - absi(index - 1) * 0.25)
+				_terrain.draw_line(root, root + tip, Color("9c9b687f"), 1.0, true)
+		elif shape < 0.73:
+			var stone := PackedVector2Array()
+			for vertex in [Vector2(-0.68, 0.12), Vector2(-0.24, -0.42), Vector2(0.31, -0.41),
+					Vector2(0.66, 0.08), Vector2(0.25, 0.27), Vector2(-0.41, 0.29)]:
+				stone.append(center + vertex.rotated(tilt) * extent)
+			_terrain.draw_colored_polygon(stone, Color("aba2878c"))
+			_terrain.draw_polyline(PackedVector2Array([stone[0], stone[1], stone[2]]),
+				Color("d1c09d78"), 1.0, true)
+		else:
+			for index in 2:
+				var pivot := center + Vector2(index * 0.8, index * 0.42).rotated(tilt) * extent
+				_terrain.draw_line(pivot, pivot + Vector2(0.60, -0.11).rotated(tilt + index * 0.3) * extent,
+					Color("b8915a92"), 1.2, true)
 
 
 func _draw_explore_canopies(canvas: CanvasItem, foreground: bool) -> void:
@@ -843,15 +875,19 @@ func _draw_explore_canopies(canvas: CanvasItem, foreground: bool) -> void:
 		if not area.has_point(at) or (at.y > foot.y + _scale * 0.25) != foreground:
 			continue
 		var noise: float = tree.noise
-		var height := _scale * (2.32 + noise * 1.18)
-		var canopy := Rect2(at - Vector2(0.69, 1.04) * height, Vector2(1.38, 1.10) * height)
+		var profile: Vector2 = tree.profile
+		var height := _scale * lerpf(2.55, 3.2, noise) * profile.x
+		var width := profile.y
+		var canopy := Rect2(at - Vector2(0.71 * width, 1.04) * height,
+			Vector2(1.42 * width, 1.10) * height)
 		var fade := 0.45 if foreground and canopy.intersects(body) else 1.0
-		_draw_forest_silhouette(canvas, at, height, noise, fade)
+		_draw_forest_silhouette(canvas, at, height, width, noise, fade)
 
 
-func _draw_forest_silhouette(canvas: CanvasItem, at: Vector2, height: float, noise: float, alpha: float) -> void:
+func _draw_forest_silhouette(canvas: CanvasItem, at: Vector2, height: float, width: float,
+		noise: float, alpha: float) -> void:
 	var lean := Vector2((noise - 0.52) * -0.27, 0.0) * height
-	_explore_stain(canvas, _forest_brush, at, Vector2(0.72, 0.29) * height, Color(1, 1, 1, alpha))
+	_explore_stain(canvas, _forest_brush, at, Vector2(0.72 * width, 0.29) * height, Color(1, 1, 1, alpha))
 	var trunk := PackedVector2Array([at + Vector2(-7, 3), at + Vector2(-3, -20),
 		at + Vector2(-0.04, -0.77) * height + lean, at + Vector2(0.03, -0.78) * height + lean,
 		at + Vector2(6, -16), at + Vector2(17, 5)])
@@ -865,12 +901,12 @@ func _draw_forest_silhouette(canvas: CanvasItem, at: Vector2, height: float, noi
 		var spread := 0.77 - layer * 0.135
 		var lift := Vector2(0.08 * (layer - 1) + noise * 0.12, -0.14 - 0.062 * layer) * height
 		for vertex: Vector2 in GRAY_OAK_SILHOUETTE:
-			crown.append(at + Vector2(vertex.x * spread, vertex.y * spread) * height + lift + lean)
+			crown.append(at + Vector2(vertex.x * spread * width, vertex.y * spread) * height + lift + lean)
 		var tint := Color("26362c").lerp(Color("696b46"), (0.07 + noise * 0.16) + layer * 0.13)
 		canvas.draw_colored_polygon(crown, Color(tint, crown_alpha))
 		_explore_stain(canvas, _soil_brush,
 			at + Vector2(-0.16, -0.59 - 0.067 * layer) * height + lift * 0.43 + lean,
-			Vector2(0.32, 0.16) * height * spread, Color(tint.lightened(0.18), 0.26 * alpha))
+			Vector2(0.32 * width, 0.16) * height * spread, Color(tint.lightened(0.18), 0.26 * alpha))
 
 
 func _draw_explore_path() -> void:
@@ -1112,10 +1148,13 @@ func _layout() -> void:
 	var span := high - low
 	var middle := Vector2.ZERO
 	if _sideways:
-		var available_width := size.x - 16.0
+		var field_width := size.x * (1.0 - _contact_dock_ratio)
+		var available_width := field_width - (44.0 if _contact_dock_ratio > 0.0 else 16.0)
 		var top_y := size.y * (0.36 if _town_yard else 0.13)
 		if _town_yard and _town_full_bleed and _show_deployment:
 			top_y = size.y * 0.53
+		elif _contact_dock_ratio > 0.0:
+			top_y = maxf(100.0, top_y)
 		var bot_pad := 58.0 if _show_deployment else 10.0
 		var bot_y := maxf(top_y + 40.0, size.y - bot_pad)
 		var sin_pitch := sin(ShieldStage.SIDE_PITCH)
@@ -1123,7 +1162,7 @@ func _layout() -> void:
 		var board_h := (span.y + 2.0 * sin_pitch) * _scale
 		var free_y := 0.0 if _town_yard else maxf(0.0, (bot_y - top_y) - board_h)
 		var center_x := 0.42 if _town_yard and _town_full_bleed and _show_deployment else 0.5
-		middle = Vector2(size.x * center_x, (top_y + bot_y) * 0.5 + free_y * 0.25)
+		middle = Vector2(field_width * center_x, (top_y + bot_y) * 0.5 + free_y * 0.25)
 	else:
 		var available_width := size.x - _overlook_width - (108.0 if at_overlook else 130.0)
 		_scale = maxf(1.0, minf(37.0, minf(available_width / (span.x + 3), (size.y - 126) / (span.y + 3))))
@@ -1360,7 +1399,8 @@ func _draw_terrain() -> void:
 		return
 	var rect := Rect2(Vector2.ZERO, size)
 	var fortress: bool = not _town and slice.get("region") == "RG02"
-	_terrain.draw_rect(rect, Color("252522") if fortress else Color("101d20"))
+	var backdrop := Color("231c17") if _contact_dock_ratio > 0.0 else (Color("252522") if fortress else Color("101d20"))
+	_terrain.draw_rect(rect, backdrop)
 	if slice.get("phase") == "MISSING_SEARCH":
 		return
 	if _field_art != null:
@@ -1375,13 +1415,14 @@ func _draw_terrain() -> void:
 		TownGround.paint(_terrain, size, _town_landmarks, _scale, show_models)
 	if _gray_oak_field and show_models:
 		_draw_gray_oak_prop_shadows()
-	if _field_art == null and not _gray_oak_field and not _town_yard and not (fortress and _battle_mode):
+	if _contact_dock_ratio == 0.0 and _field_art == null and not _gray_oak_field and not _town_yard \
+			and not (fortress and _battle_mode):
 		for y in range(32, int(size.y), 36):
 			for x in range(24, int(size.x), 40):
 				_terrain.draw_circle(Vector2(x, y), 1.0, Color("3b382f") if fortress else Color("233335"))
 	if _overlook_width > 53.0:
 		OverlookGround.paint(_terrain, _overlook_bounds(), _root_cleared(), font, _overlook_art, impact_font_size > 15)
-	if not (_town_yard and _town_full_bleed):
+	if _contact_dock_ratio == 0.0 and not (_town_yard and _town_full_bleed):
 		var painted_field := _field_art != null and not _has_route_art()
 		_terrain.draw_rect(rect.grow(-4 if painted_field else -14), Color("554a38") if fortress else Color("314343"), false, 1)
 	if _battle_mode:
@@ -1405,7 +1446,7 @@ func _draw_terrain() -> void:
 			_draw_ground_obstacles(fortress)
 	if _show_deployment and not town_inspection:
 		_draw_deployment_grid(fortress)
-		if not (_town_yard and _town_full_bleed):
+		if _contact_dock_ratio == 0.0 and not (_town_yard and _town_full_bleed):
 			_draw_board_legend("┅ 部署格     拖动队员调整阵位")
 	elif not _town and not _battle_mode and slice.get("phase") == "EXPLORE":
 		_draw_board_legend("◆ 当前位置     ◉ 可点击的站点", impact_font_size)
@@ -1494,6 +1535,10 @@ func _field_art_rect() -> Rect2:
 		var art_size := _field_art.get_size()
 		var fitted := art_size * maxf(size.x / art_size.x, size.y / art_size.y)
 		return Rect2((size - fitted) * Vector2(0.5, 0.24), fitted)
+	if _contact_dock_ratio > 0.0:
+		var art_size := _field_art.get_size()
+		var fitted := art_size * maxf(size.x / art_size.x, size.y / art_size.y)
+		return Rect2((size - fitted) * 0.5, fitted)
 	return Rect2(Vector2(4, 4), size - Vector2(8, 48 if _show_deployment else 8))
 
 
@@ -1709,7 +1754,9 @@ func _layout_contact_badges(enemies: Array) -> void:
 	_contact_badges.clear()
 	if not enemies.is_empty():
 		var plaque := Vector2(40, 22)
-		var frame := Rect2(Vector2(18, 20), size - Vector2(36, 65))
+		var margin := Vector2(18.0, 96.0 if _contact_dock_ratio > 0.0 else 20.0)
+		var field_extent := Vector2(size.x * (1.0 - _contact_dock_ratio), size.y)
+		var frame := Rect2(margin, (field_extent - margin - Vector2(18, 45)).max(Vector2.ZERO))
 		var occupied: Array[Rect2] = []
 		for enemy in enemies:
 			var cell := cell_index(enemy.position)

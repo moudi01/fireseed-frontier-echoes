@@ -10,6 +10,8 @@ const GOLD := Color("e6c599")
 const PAPER := Color("f2e5cd")
 const MUTED := Color("bca98a")
 const OUTLINE := Color("100d09de")
+const MAP_CLEARED := Color("8fb6ae")
+const CONTACT_DOCK_RATIO := 0.39
 
 var world: Control
 var drawer: Control
@@ -34,6 +36,7 @@ var _blocker: ColorRect
 var _panel: Panel
 var _sheet: ColorRect
 var _panel_title: Label
+var _panel_meta: Label
 var _panel_rule: ColorRect
 var _close: Button
 var _map_body: Control
@@ -52,6 +55,8 @@ var _unit := 1.0
 var _drawer_tween: Tween
 var _drawer_progress := 0.0
 var _body_height := 0.0
+var _body_width := 0.0
+var _contact := false
 var _closing_panel := ""
 var _radar_center := Vector2.INF
 var _toast_label: Label
@@ -85,6 +90,7 @@ func compose(serif: Font, sans: Font) -> void:
 		style.set_content_margin(SIDE_LEFT, 14.0)
 		style.set_content_margin(SIDE_RIGHT, 14.0)
 		_goal.add_theme_stylebox_override(state, style)
+	_goal.autowrap_mode = TextServer.AUTOWRAP_OFF
 	_goal.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_menu = HBoxContainer.new()
 	_menu.mouse_filter = MOUSE_FILTER_IGNORE
@@ -130,6 +136,9 @@ func compose(serif: Font, sans: Font) -> void:
 	_sheet = _wash(_panel, 2)
 	_sheet.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_panel_title = _label(_panel, "", GOLD, true)
+	_panel_meta = _label(_panel, "", PAPER)
+	_panel_meta.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_panel_meta.hide()
 	_panel_rule = ColorRect.new()
 	_panel_rule.color = Color("b18b566b")
 	_panel_rule.mouse_filter = MOUSE_FILTER_IGNORE
@@ -233,6 +242,17 @@ func present(header: Dictionary, field: Dictionary, route: Dictionary, art_path:
 	_resources.text = header.resources
 	_materials.text = header.materials
 	buttons["field-items"].text = header.items
+	_contact = route.get("contact_pending", false)
+	_panel_meta.text = str(header.get("battle_cost", ""))
+	_footer.text = "点击士兵 检视    拖动 调整阵位    Esc 菜单" if _contact else (
+		"WASD / 点击地面 移动    E 交互    M 路线图    Esc 菜单")
+	_footer.add_theme_color_override("font_color", PAPER if _contact else MUTED)
+	_footer.add_theme_constant_override("outline_size", 4 if _contact else 2)
+	_goal.mouse_filter = MOUSE_FILTER_IGNORE if _contact else MOUSE_FILTER_STOP
+	_goal.focus_mode = FOCUS_NONE if _contact else FOCUS_ALL
+	_goal.mouse_default_cursor_shape = CURSOR_ARROW if _contact else CURSOR_POINTING_HAND
+	for key: String in ["field-items", "explore-team", "explore-log"]:
+		buttons[key].visible = not _contact
 	_large = large
 	_reduced = reduced
 	_busy = busy
@@ -249,19 +269,23 @@ func present(header: Dictionary, field: Dictionary, route: Dictionary, art_path:
 	_map_body.queue_redraw()
 
 
-func show_panel(mode: String, title: String, immediate := false, body_height := 0.0) -> void:
+func show_panel(mode: String, title: String, immediate := false, body_height := 0.0, body_width := 0.0) -> void:
 	_panel_title.text = title
+	var width_changed := not is_equal_approx(_body_width, body_width)
+	_body_width = body_width
 	resize_content(body_height)
+	if width_changed:
+		_apply_panel(_drawer_progress)
 	if mode == _modal and not immediate:
 		return
 	_closing_panel = _modal
 	_modal = mode
 	_map_sites.clear()
-	_mini.visible = mode != "map"
+	_mini.visible = not _contact and mode != "map"
 	if not mode.is_empty():
 		hide_toast()
 	_clear_map_hover()
-	_blocker.visible = not mode.is_empty()
+	_blocker.visible = not mode.is_empty() and mode != "contact"
 	drawer.visible = not mode.is_empty() and mode != "map"
 	_map_body.visible = mode == "map"
 	if mode != "":
@@ -284,7 +308,7 @@ func resize_content(height: float) -> void:
 
 
 func show_docks(narrative: bool) -> void:
-	narrative_slot.visible = narrative
+	narrative_slot.visible = narrative and not _contact
 	_layout_docks()
 
 
@@ -349,7 +373,7 @@ func _layout() -> void:
 	var top := 21.0 * _unit
 	var title_px := roundi((35.0 if _large else 30.0) * _unit)
 	var normal_px := roundi((19.0 if _large else 16.0) * _unit)
-	var menu_w := maxf(336.0 * _unit, _menu.get_combined_minimum_size().x)
+	var menu_w := maxf((108.0 if _contact else 336.0) * _unit, _menu.get_combined_minimum_size().x)
 	_header.size = Vector2(size.x, 172.0 * _unit)
 	_location.add_theme_font_size_override("font_size", title_px)
 	_location.material.set_shader_parameter("line_height", _serif.get_height(title_px))
@@ -360,14 +384,17 @@ func _layout() -> void:
 	_place(_menu, Rect2(size.x - edge - menu_w, top, menu_w, 33.0 * _unit))
 	_menu.alignment = BoxContainer.ALIGNMENT_END
 	var resource_left := size.x * 0.34
-	var resource_width := maxf(200.0 * _unit, _menu.position.x - resource_left - 9.0 * _unit)
+	var resource_end := size.x * 0.66 if _contact else _menu.position.x - 9.0 * _unit
+	var resource_width := maxf(200.0 * _unit, resource_end - resource_left)
 	_resources.add_theme_font_size_override("font_size", normal_px)
 	_materials.add_theme_font_size_override("font_size", maxi(11, normal_px - 2))
 	_place(_resources, Rect2(resource_left, top, resource_width, 25.0 * _unit))
 	_place(_materials, Rect2(resource_left, top + 25.0 * _unit, resource_width, 23.0 * _unit))
 	_materials.tooltip_text = _materials.text
 	_footer.add_theme_font_size_override("font_size", normal_px)
-	_place(_footer, Rect2(edge, size.y - 45.0 * _unit, size.x - edge * 2.0, 25.0 * _unit))
+	var field_width := size.x * (1.0 - CONTACT_DOCK_RATIO) if _contact else size.x
+	_place(_footer, Rect2(edge, size.y - 45.0 * _unit, field_width - edge * 2.0, 25.0 * _unit))
+	_mini.visible = not _contact and _modal != "map"
 	var map_extent := Vector2(226.0, 164.0 if not _folded else 31.0) * _unit
 	_place(_mini, Rect2(Vector2(size.x - edge - map_extent.x, top + 45.0 * _unit), map_extent))
 	_place(_small_map, Rect2(Vector2(5.0, 5.0) * _unit, Vector2(216.0, 128.0) * _unit))
@@ -381,24 +408,40 @@ func _apply_panel(amount: float) -> void:
 	_panel.visible = not _modal.is_empty() or amount > 0.0
 	_panel.modulate.a = amount
 	var mode := _modal if not _modal.is_empty() else _closing_panel
-	var centered := mode not in ["items", "team", "log"]
-	var content_height := clampf(_body_height + 100.0 * _unit, 170.0 * _unit, size.y * 0.74)
-	var extent := Vector2(minf(548.0 * _unit, size.x * 0.54), content_height)
+	var contact := mode == "contact"
+	var centered := mode not in ["items", "team", "log", "contact"]
+	var top := 79.0 * _unit
+	var content_height := clampf(_body_height + 87.0 * _unit, 145.0 * _unit, size.y * 0.86)
+	var wanted_width := _body_width if _body_width > 0.0 else 548.0
+	var extent := Vector2(minf(wanted_width * _unit, size.x * 0.68), content_height)
 	var drift := (1.0 - amount) * (0.0 if _reduced else 24.0 * _unit)
 	if mode == "map":
 		extent = size * Vector2(0.78, 0.75)
 	elif mode == "confirm":
 		extent = size * Vector2(0.46, 0.36)
+	elif contact:
+		extent = Vector2(size.x * CONTACT_DOCK_RATIO, size.y - top)
 	elif not centered:
 		extent.y = size.y - 140.0 * _unit
-	var base := (size - extent) * 0.5 + Vector2(0, drift) if centered else Vector2(size.x - extent.x + drift, 79.0 * _unit)
+	var base := (size - extent) * 0.5 + Vector2(0, drift) if centered else Vector2(size.x - extent.x + drift, top)
 	_place(_panel, Rect2(base, extent))
 	_sheet.material.set_shader_parameter("drawer_size", extent)
-	_panel_title.add_theme_font_size_override("font_size", roundi(24.0 * _unit))
-	_place(_panel_title, Rect2(22.0 * _unit, 9.0 * _unit, extent.x - 82.0 * _unit, 36.0 * _unit))
+	_sheet.material.set_shader_parameter("crest_center", Vector2(extent.x * 0.5, 4.0))
+	var title_px := maxi(16, roundi(24.0 * _unit))
+	_panel_title.add_theme_font_size_override("font_size", title_px)
+	_close.visible = not contact
+	_panel_meta.visible = contact and not _panel_meta.text.is_empty()
+	var right_reserve := 60.0 * _unit
+	if contact:
+		var meta_px := maxi(12, roundi((17.0 if _large else 15.0) * _unit))
+		_panel_meta.add_theme_font_size_override("font_size", meta_px)
+		var meta_width := ceilf(_sans.get_string_size(_panel_meta.text, HORIZONTAL_ALIGNMENT_LEFT, -1, meta_px).x)
+		_place(_panel_meta, Rect2(extent.x - 22.0 * _unit - meta_width, 9.0 * _unit, meta_width, 36.0 * _unit))
+		right_reserve = meta_width + 34.0 * _unit
+	_place(_panel_title, Rect2(22.0 * _unit, 9.0 * _unit, extent.x - 22.0 * _unit - right_reserve, 36.0 * _unit))
 	_place(_close, Rect2(extent.x - 48.0 * _unit, 11.0 * _unit, 33.0 * _unit, 32.0 * _unit))
 	_place(_panel_rule, Rect2(20.0 * _unit, 49.0 * _unit, extent.x - 40.0 * _unit, 1.0))
-	var body := Rect2(Vector2(12, 59) * _unit, extent - Vector2(24, 71) * _unit)
+	var body := Rect2(Vector2(12, 57) * _unit, extent - Vector2(24, 68) * _unit)
 	_place(drawer, body)
 	_place(_map_body, body)
 	_layout_docks()
@@ -490,42 +533,110 @@ func _paint_atlas(surface: Control, expanded: bool) -> void:
 			var point: Vector2 = to_plot.call(entry.position)
 			if expanded or plot.has_point(point):
 				marks[entry.id] = point
+	var links: Array[PackedVector2Array] = []
+	var occupied: Array[Rect2] = []
 	if expanded:
 		for link: Array in _route.get("links", []):
 			if marks.has(link[0]) and marks.has(link[1]):
-				surface.draw_dashed_line(marks[link[0]], marks[link[1]], Color("b5a07a66"), 1.0, 5.0, false, true)
-	if expanded:
+				var segment := PackedVector2Array([marks[link[0]], marks[link[1]]])
+				links.append(segment)
+				surface.draw_dashed_line(segment[0], segment[1], Color("b5a07a66"), 1.0, 5.0, false, true)
 		_map_sites.clear()
+		occupied.append(Rect2(area.end.x - 84.0, 28.0, 70.0, 55.0))
+		for point: Vector2 in marks.values():
+			occupied.append(Rect2(point - Vector2(9, 9), Vector2(18, 18)))
+	var cleared: Array = _route.get("cleared", [])
 	for entry: Dictionary in _map.get("objects", []):
 		if not marks.has(entry.id):
 			continue
 		var at: Vector2 = marks[entry.id]
 		var shortcut: bool = not _busy and _route.get("map_actions", {}).get(entry.id) == "move"
-		var tint := GOLD if shortcut else MUTED
-		var radius := 5.0 if expanded else 2.8
-		surface.draw_circle(at, radius + 1.5, OUTLINE, true, -1.0, true)
-		surface.draw_circle(at, radius, tint, false, 1.4, true)
+		var is_cleared := cleared.has(entry.id)
+		_draw_atlas_marker(surface, at, 5.0 if expanded else 3.1, is_cleared)
 		if expanded:
-			var site: String = _route.get("site_names", {}).get(entry.id, entry.name)
+			var name: String = _route.get("site_names", {}).get(entry.id, entry.name)
 			if entry.id == "D" and _route.get("observed", false):
-				site += " · 已记录"
-			var name := site + ("  ▸" if shortcut else "")
-			var pixels := 17 if _large else 15
-			var text_width := _sans.get_string_size(name, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels).x
-			var label_at := Vector2(clampf(at.x + 12.0, 4.0, area.end.x - text_width - 8.0), at.y - 7.0)
-			var hitbox := Rect2(label_at - Vector2(4, 5), Vector2(text_width + 10, 27))
-			surface.draw_rect(hitbox, Color("46321cd9") if _map_hover == entry.id else Color("1b160fce"))
-			surface.draw_string(_sans, label_at + Vector2(1, _sans.get_ascent(pixels)).round(), name,
-				HORIZONTAL_ALIGNMENT_LEFT, -1, pixels, tint)
+				name += " · 已记录"
+			var pixels := maxi(12, roundi((17.0 if _large else 15.0) * _unit))
+			var measured := _sans.get_string_size(name, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels)
+			var below: bool = entry.id == "B_SUPPORT" or _is_atlas_lower_branch(at, links)
+			var hitbox := _atlas_label_box(at, Vector2(ceilf(measured.x) + 8.0, ceilf(measured.y) + 6.0),
+				plot, below, occupied, links)
+			occupied.append(hitbox)
+			var hovered: bool = shortcut and _map_hover == entry.id
+			surface.draw_rect(hitbox, Color("594125ee") if hovered else Color("241a12df"))
+			if hovered:
+				surface.draw_rect(hitbox, Color("d2a772"), false, 1.0)
+			var baseline := (hitbox.position + Vector2(4.0, 3.0 + _sans.get_ascent(pixels))).round()
+			surface.draw_string(_sans, baseline, name, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels, PAPER if hovered else (
+				MAP_CLEARED.lightened(0.23) if is_cleared else GOLD))
 			if shortcut:
-				_map_sites[entry.id] = [hitbox, Rect2(at - Vector2(12, 12), Vector2(24, 24))]
+				_map_sites[entry.id] = [hitbox, Rect2(at - Vector2(10, 10), Vector2(20, 20))]
 	var player := origin + (leader - center) * zoom
 	surface.draw_circle(player, 12.0 if expanded else 7.5, Color("e9a45e45"), true, -1.0, true)
 	surface.draw_circle(player, 4.5 if expanded else 3.0, Color("ffe2a3"), true, -1.0, true)
 	if expanded:
-		var hint := "● 当前位置    ▸ 点击已连通站点沿路折返"
-		surface.draw_string_outline(_sans, Vector2(14, area.end.y - 8), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, 2, OUTLINE)
-		surface.draw_string(_sans, Vector2(14, area.end.y - 8), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, PAPER)
+		_draw_atlas_legend(surface, Vector2(14.0, area.end.y - 12.0))
+
+
+func _draw_atlas_marker(surface: Control, at: Vector2, radius: float, cleared: bool) -> void:
+	var tint := MAP_CLEARED if cleared else GOLD
+	surface.draw_circle(at, radius + 1.0, OUTLINE, true, -1.0, true)
+	surface.draw_circle(at, radius, tint, false, 1.25, true)
+	if cleared:
+		surface.draw_circle(at, radius * 0.45, tint, true, -1.0, true)
+
+
+func _draw_atlas_legend(surface: Control, at: Vector2) -> void:
+	var pixels := maxi(12, roundi(14.0 * _unit))
+	var x := at.x
+	var y := at.y - _sans.get_ascent(pixels) * 0.36
+	surface.draw_circle(Vector2(x + 5.0, y), 4.0, Color("ffe2a3"), true, -1.0, true)
+	for entry: Array in [["当前位置", false], ["已清剿", true], ["未清剿", false]]:
+		if entry[0] != "当前位置":
+			_draw_atlas_marker(surface, Vector2(x + 5.0, y), 4.5, entry[1])
+		var legend: String = entry[0]
+		surface.draw_string(_sans, Vector2(x + 14.0, at.y).round(), legend, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels, PAPER)
+		x += _sans.get_string_size(legend, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels).x + 28.0
+	surface.draw_string(_sans, Vector2(x, at.y).round(), "点击相邻站点折返", HORIZONTAL_ALIGNMENT_LEFT, -1, pixels, MUTED)
+
+
+func _is_atlas_lower_branch(at: Vector2, links: Array[PackedVector2Array]) -> bool:
+	var count := 0
+	var parent_y := at.y
+	for segment in links:
+		if at == segment[0] or at == segment[1]:
+			count += 1
+			parent_y = segment[0].y if at == segment[1] else segment[1].y
+	return count == 1 and at.y > parent_y + 16.0
+
+
+func _atlas_label_box(at: Vector2, extent: Vector2, plot: Rect2, below: bool,
+		occupied: Array[Rect2], links: Array[PackedVector2Array]) -> Rect2:
+	var x := clampf(at.x - extent.x * 0.5, plot.position.x, plot.end.x - extent.x)
+	var sides := [1.0, -1.0] if below else [-1.0, 1.0]
+	for side: float in sides:
+		for level in 5:
+			var gap := 14.0 + float(level) * 13.0
+			var y := at.y + gap if side > 0.0 else at.y - gap - extent.y
+			var candidate := Rect2(Vector2(x, y).round(), extent)
+			if not plot.encloses(candidate) or occupied.any(func(placed: Rect2): return placed.grow(3.0).intersects(candidate)):
+				continue
+			if not links.any(func(segment: PackedVector2Array): return _atlas_crosses_label(segment, candidate.grow(4.0))):
+				return candidate
+	var fallback_y := at.y + 14.0 if below else at.y - 14.0 - extent.y
+	return Rect2(Vector2(x, clampf(fallback_y, plot.position.y, plot.end.y - extent.y)).round(), extent)
+
+
+func _atlas_crosses_label(segment: PackedVector2Array, rect: Rect2) -> bool:
+	if rect.has_point(segment[0]) or rect.has_point(segment[1]):
+		return true
+	var top_right := Vector2(rect.end.x, rect.position.y)
+	var bottom_left := Vector2(rect.position.x, rect.end.y)
+	for side: Array in [[rect.position, top_right], [top_right, rect.end], [rect.end, bottom_left], [bottom_left, rect.position]]:
+		if Geometry2D.segment_intersects_segment(segment[0], segment[1], side[0], side[1]) != null:
+			return true
+	return false
 
 
 static func _atlas_world(cell: Array) -> Vector2:

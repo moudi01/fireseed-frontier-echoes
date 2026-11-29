@@ -18,6 +18,7 @@ var _injured := false
 var _health := 0.0
 var _bar_left := 0.0
 var _bar_width := 0.0
+var _interactive := true
 
 
 func _init() -> void:
@@ -44,9 +45,14 @@ func _init() -> void:
 	button_up.connect(queue_redraw)
 
 
-func present(member: Dictionary, member_name: String, selected: bool, large: bool, font: Font, home := false) -> void:
+func present(member: Dictionary, member_name: String, selected: bool, large: bool, font: Font, home := false, interactive := true) -> void:
 	_unit_id = str(member.get("unit_id", ""))
 	_large = large
+	_interactive = interactive
+	if not interactive:
+		focus_mode = FOCUS_NONE
+		mouse_default_cursor_shape = CURSOR_ARROW
+		mouse_filter = MOUSE_FILTER_PASS
 	_selected = selected
 	_deployed = bool(member.get("deployed", false))
 	var injury := int(member.get("injury_days", 0))
@@ -73,8 +79,8 @@ func present(member: Dictionary, member_name: String, selected: bool, large: boo
 
 
 func _layout() -> void:
-	var hp_width := 70.0 if _large else 58.0
-	var status_width := 79.0 if _large else 68.0
+	var hp_width := ceilf(_label_width(_hp_label)) + 4.0
+	var status_width := ceilf(_label_width(_status_label)) + 4.0
 	_bar_left = 11.0
 	_bar_width = maxf(1.0, size.x - hp_width - 24.0)
 	var status_left := size.x - status_width - 9.0
@@ -83,6 +89,11 @@ func _layout() -> void:
 	_place_label(_status_label, Rect2(status_left, 4.0, status_width, first_line))
 	_place_label(_hp_label, Rect2(size.x - hp_width - 9.0, size.y - 24.0, hp_width, 19.0))
 	queue_redraw()
+
+
+func _label_width(label: Label) -> float:
+	return label.get_theme_font("font").get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1,
+		label.get_theme_font_size("font_size")).x
 
 
 func _place_label(label: Label, box: Rect2) -> void:
@@ -99,7 +110,7 @@ func _draw() -> void:
 	if _selected:
 		draw_rect(face, Color("b0765933"))
 		draw_rect(Rect2(Vector2(1.0, 3.0), Vector2(3.0, size.y - 6.0)), Color("b64f3e"))
-	if is_hovered() or is_pressed():
+	if _interactive and (is_hovered() or is_pressed()):
 		draw_rect(face, Color(0.77, 0.65, 0.49, 0.15 if is_pressed() else 0.08))
 	draw_rect(face, Color("c6a281") if has_focus() else SEPARATOR, false, 1.0)
 	_draw_diamond(self, Vector2(10.0, upper), 2.7, BRASS if _deployed else QUIET_INK, _deployed)
