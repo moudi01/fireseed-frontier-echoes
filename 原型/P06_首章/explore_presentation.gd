@@ -2,6 +2,7 @@ extends Control
 
 signal action_requested(key: String)
 signal route_requested(site: String)
+signal guide_action(action: String)
 
 const StageGeometry := preload("res://shield_stage.gd")
 const SHADE := preload("res://town_hud_shade.gdshader")
@@ -64,6 +65,15 @@ var _radar_center := Vector2.INF
 var _toast_label: Label
 var _toast_tween: Tween
 var _toast_source := ""
+var _guide_card: Panel
+var _guide_speaker: Label
+var _guide_body: Label
+var _guide_ack: Button
+var _guide_skip: Button
+var _guide_step := ""
+var _guide_highlight_map := false
+var _guide_tween: Tween
+var _map_highlight_style: StyleBoxFlat
 
 
 func compose(serif: Font, sans: Font) -> void:
@@ -168,11 +178,65 @@ func compose(serif: Font, sans: Font) -> void:
 	notice_slot = _floating_slot()
 	_toast_label = _label(notice_slot, "", PAPER)
 	_toast_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_toast_label.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+	_toast_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_build_guide_card()
 	narrative_slot.minimum_size_changed.connect(_layout_docks, CONNECT_DEFERRED)
 	notice_slot.minimum_size_changed.connect(_layout_docks, CONNECT_DEFERRED)
 	resized.connect(_layout)
 	_layout()
 	_apply_panel(0.0)
+
+
+func _build_guide_card() -> void:
+	_guide_card = Panel.new()
+	_guide_card.mouse_filter = MOUSE_FILTER_PASS
+	var plate := _plate(Color("221912f2"), Color("c69a5c"))
+	plate.border_width_left = 4
+	_guide_card.add_theme_stylebox_override("panel", plate)
+	add_child(_guide_card)
+	var stack := VBoxContainer.new()
+	stack.mouse_filter = MOUSE_FILTER_IGNORE
+	stack.add_theme_constant_override("separation", 6)
+	_guide_card.add_child(stack)
+	stack.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	stack.offset_left = 15.0
+	stack.offset_right = -14.0
+	stack.offset_top = 10.0
+	stack.offset_bottom = -10.0
+	var top := HBoxContainer.new()
+	top.mouse_filter = MOUSE_FILTER_IGNORE
+	top.add_theme_constant_override("separation", 8)
+	stack.add_child(top)
+	_guide_speaker = _label(top, "", Color("e8c488"), true)
+	_guide_speaker.size_flags_horizontal = SIZE_EXPAND_FILL
+	_guide_ack = Button.new()
+	_guide_ack.text = "知道了"
+	_guide_ack.theme_type_variation = &"TownQuick"
+	_guide_ack.focus_mode = FOCUS_NONE
+	_guide_ack.mouse_default_cursor_shape = CURSOR_POINTING_HAND
+	_guide_ack.add_theme_font_override("font", _sans)
+	_guide_ack.pressed.connect(guide_action.emit.bind("ack"))
+	top.add_child(_guide_ack)
+	_guide_skip = Button.new()
+	_guide_skip.text = "跳过远征引导"
+	_guide_skip.theme_type_variation = &"TownPill"
+	_guide_skip.focus_mode = FOCUS_NONE
+	_guide_skip.mouse_default_cursor_shape = CURSOR_POINTING_HAND
+	_guide_skip.add_theme_font_override("font", _sans)
+	_guide_skip.modulate = Color("d8cab8")
+	_guide_skip.pressed.connect(guide_action.emit.bind("skip"))
+	top.add_child(_guide_skip)
+	_guide_body = _label(stack, "", PAPER)
+	_guide_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_guide_body.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+	_guide_body.add_theme_constant_override("line_spacing", 3)
+	_guide_card.hide()
+	_map_highlight_style = StyleBoxFlat.new()
+	_map_highlight_style.bg_color = Color("3b2a17f2")
+	_map_highlight_style.border_color = Color("f2c26c")
+	_map_highlight_style.set_border_width_all(2)
+	_map_highlight_style.set_corner_radius_all(4)
 
 
 func _region(parent: Control) -> Control:
@@ -294,7 +358,7 @@ func show_panel(mode: String, title: String, immediate := false, body_height := 
 	_closing_panel = _modal
 	_modal = mode
 	_map_sites.clear()
-	_mini.visible = not _event_active and not _contact and mode != "map"
+	_mini.visible = not _event_active and not _contact and mode not in ["map", "items", "team", "log"]
 	if not mode.is_empty():
 		hide_toast()
 	_clear_map_hover()
@@ -326,10 +390,12 @@ func set_event_active(active: bool) -> void:
 	_event_active = active
 	for control: Control in [_location, _goal, _resources, _materials, _menu, _footer]:
 		control.visible = not active
-	_mini.visible = not active and not _contact and _modal != "map"
+	_mini.visible = not active and not _contact and _modal not in ["map", "items", "team", "log"]
 	_footer_backplate.visible = not active and _contact
 	if active:
 		hide_toast()
+		if _guide_card != null:
+			_guide_card.hide()
 
 
 func show_docks(narrative: bool) -> void:
@@ -354,6 +420,60 @@ func present_toast(message: String) -> void:
 	if not _reduced:
 		_toast_tween.tween_property(notice_slot, "modulate:a", 0.0, 0.25)
 	_toast_tween.tween_callback(notice_slot.hide)
+
+
+func present_guide(step_id: String, speaker: String, body: String, show_ack := false, highlight_map := false) -> void:
+	if _guide_card == null:
+		return
+	var changed := step_id != _guide_step
+	_guide_step = step_id
+	_guide_highlight_map = highlight_map and not step_id.is_empty()
+	if _guide_highlight_map:
+		_map_toggle.add_theme_stylebox_override("normal", _map_highlight_style)
+	else:
+		_map_toggle.remove_theme_stylebox_override("normal")
+	if step_id.is_empty() or _event_active:
+		if is_instance_valid(_guide_tween):
+			_guide_tween.kill()
+		_guide_card.hide()
+		return
+	_guide_speaker.text = "◆  " + speaker
+	_guide_body.text = body
+	_guide_ack.visible = show_ack
+	_guide_card.show()
+	_layout_guide_card()
+	if changed and not _reduced:
+		if is_instance_valid(_guide_tween):
+			_guide_tween.kill()
+		_guide_card.modulate.a = 0.0
+		_guide_tween = create_tween()
+		_guide_tween.tween_property(_guide_card, "modulate:a", 1.0, 0.16).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	else:
+		_guide_card.modulate.a = 1.0
+
+
+func _layout_guide_card() -> void:
+	if _guide_card == null or not _guide_card.visible or size.x < 2.0:
+		return
+	var left := 27.0 * _unit
+	var max_span := (size.x * (1.0 - CONTACT_DOCK_RATIO) - left * 2.0) if _contact else (size.x - left * 2.0 - 250.0 * _unit)
+	var width := clampf((600.0 if _large else 520.0) * _unit, 280.0, maxf(280.0, max_span))
+	var speaker_px := maxi(13, roundi((19.0 if _large else 16.0) * _unit))
+	var body_px := maxi(13, roundi((19.0 if _large else 15.0) * _unit))
+	var btn_px := maxi(12, roundi((15.0 if _large else 13.0) * _unit))
+	_guide_speaker.add_theme_font_size_override("font_size", speaker_px)
+	_guide_body.add_theme_font_size_override("font_size", body_px)
+	for btn: Button in [_guide_ack, _guide_skip]:
+		btn.add_theme_font_size_override("font_size", btn_px)
+		btn.custom_minimum_size.y = maxf(26.0, roundf((32.0 if _large else 27.0) * _unit))
+	var inner_w := maxf(180.0, width - 32.0)
+	var text_h := _sans.get_multiline_string_size(_guide_body.text, HORIZONTAL_ALIGNMENT_LEFT, inner_w, body_px,
+		-1, TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE).y
+	var header_h := maxf(_serif.get_height(speaker_px), _guide_skip.custom_minimum_size.y)
+	var height := ceilf(header_h + text_h + 30.0)
+	var bottom_pad := (64.0 if _contact else 54.0) * _unit
+	var top_y := clampf(size.y - height - bottom_pad, 16.0, maxf(16.0, size.y - height - 16.0))
+	_place(_guide_card, Rect2(left, top_y, width, height))
 
 
 func hide_toast() -> void:
@@ -427,7 +547,7 @@ func _layout() -> void:
 		_place(_footer, text_box)
 	else:
 		_place(_footer, Rect2(edge, size.y - 45.0 * _unit, size.x - edge * 2.0, 25.0 * _unit))
-	_mini.visible = not _event_active and not _contact and _modal != "map"
+	_mini.visible = not _event_active and not _contact and _modal not in ["map", "items", "team", "log"]
 	var map_extent := Vector2(226.0, 164.0 if not _folded else 31.0) * _unit
 	_place(_mini, Rect2(Vector2(size.x - edge - map_extent.x, top + 45.0 * _unit), map_extent))
 	_place(_small_map, Rect2(Vector2(5.0, 5.0) * _unit, Vector2(216.0, 128.0) * _unit))
@@ -496,15 +616,17 @@ func _layout_docks() -> void:
 	if notice_slot.visible:
 		var px := maxi(13, roundi((18.0 if _large else 15.0) * _unit))
 		var text := _toast_label.text
-		var maximum := minf(440.0, size.x - 2.0 * left)
-		var toast_width := minf(maximum, ceilf(_sans.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x) + 30.0)
+		var maximum := minf(480.0 * _unit, size.x - 2.0 * left)
+		var toast_width := minf(maximum, ceilf(_sans.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x) + 36.0)
 		_toast_label.add_theme_font_size_override("font_size", px)
 		var copy_height := _sans.get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_LEFT,
-			maxf(20.0, toast_width - 28.0), px).y
-		var height := maxf(32.0, ceilf(copy_height) + 16.0)
+			maxf(20.0, toast_width - 32.0), px, -1,
+			TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE).y
+		var height := maxf(36.0, ceilf(copy_height) + 22.0)
 		if narrative_slot.visible and left + toast_width + 12.0 > narrative_slot.position.x:
 			bottom = narrative_slot.position.y - 10.0 * _unit
 		_place(notice_slot, Rect2(left, bottom - height, toast_width, height))
+	_layout_guide_card()
 
 
 func _place(node: Control, box: Rect2) -> void:
@@ -528,7 +650,8 @@ func _paint_atlas(surface: Control, expanded: bool) -> void:
 	# One axial step measures 5 to 7 pixels on the local radar.
 	var zoom := 4.15 * _unit
 	if expanded:
-		plot.size.y -= 27.0
+		var legend_reserve := (62.0 if _large else 48.0) * _unit
+		plot.size.y -= legend_reserve
 		var outline := plot.grow(-4.0)
 		surface.draw_rect(outline, Color("ddbc8240"), false, 1.0)
 		_draw_atlas_compass(surface, Vector2(area.end.x - 52.0, 52.0))
@@ -577,61 +700,292 @@ func _paint_atlas(surface: Control, expanded: bool) -> void:
 		_map_sites.clear()
 		occupied.append(Rect2(area.end.x - 84.0, 28.0, 70.0, 55.0))
 		for point: Vector2 in marks.values():
-			occupied.append(Rect2(point - Vector2(9, 9), Vector2(18, 18)))
-	var cleared: Array = _route.get("cleared", [])
+			occupied.append(Rect2(point - Vector2(11, 11), Vector2(22, 22)))
 	for entry: Dictionary in _map.get("objects", []):
 		if not marks.has(entry.id):
 			continue
 		var at: Vector2 = marks[entry.id]
 		var shortcut: bool = not _busy and _route.get("map_actions", {}).get(entry.id) == "move"
-		var is_cleared := cleared.has(entry.id)
-		_draw_atlas_marker(surface, at, 5.0 if expanded else 3.1, is_cleared)
+		var site_type := resolve_site_type(entry, _route)
+		var state_info := resolve_site_state(entry, _route)
+		var state := str(state_info.get("state", "pending"))
+		var tag := str(state_info.get("tag", ""))
+		var highlight := bool(state_info.get("highlight", false))
+		draw_site_icon(surface, at, 7.6 if expanded else 4.7, site_type, state, highlight)
 		if expanded:
 			var name: String = _route.get("site_names", {}).get(entry.id, entry.name)
-			if entry.id == "D" and _route.get("observed", false):
-				name += " · 已记录"
-			var pixels := maxi(12, roundi((17.0 if _large else 15.0) * _unit))
+			if state in ["done", "partial"] and not tag.is_empty():
+				name += " · " + tag
+			elif state == "utility" and not tag.is_empty():
+				name += " · " + tag
+			var pixels := maxi(12, roundi((17.0 if _large else 14.0) * _unit))
 			var measured := _sans.get_string_size(name, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels)
 			var below: bool = entry.id == "B_SUPPORT" or _is_atlas_lower_branch(at, links)
-			var hitbox := _atlas_label_box(at, Vector2(ceilf(measured.x) + 8.0, ceilf(measured.y) + 6.0),
+			var hitbox := _atlas_label_box(at, Vector2(ceilf(measured.x) + 12.0, ceilf(measured.y) + 6.0),
 				plot, below, occupied, links)
 			occupied.append(hitbox)
 			var hovered: bool = shortcut and _map_hover == entry.id
-			surface.draw_rect(hitbox, Color("594125ee") if hovered else Color("241a12df"))
+			var box_bg := Color("271c12e6")
+			var box_border := Color("b48c57")
+			var text_ink := Color("f5e6cc")
+			match state:
+				"done":
+					box_bg = Color("17130fd6")
+					box_border = Color("526d68")
+					text_ink = MAP_CLEARED.lightened(0.12)
+				"partial":
+					box_bg = Color("2c2012ee")
+					box_border = Color("e8ac54")
+					text_ink = Color("ffd98f")
+				"utility":
+					if highlight:
+						box_bg = Color("322312ee")
+						box_border = Color("e8bf6e")
+						text_ink = Color("ffe6ad")
+					else:
+						box_bg = Color("221a12df")
+						box_border = Color("7b654c")
+						text_ink = PAPER
 			if hovered:
-				surface.draw_rect(hitbox, Color("d2a772"), false, 1.0)
-			var baseline := (hitbox.position + Vector2(4.0, 3.0 + _sans.get_ascent(pixels))).round()
-			surface.draw_string(_sans, baseline, name, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels, PAPER if hovered else (
-				MAP_CLEARED.lightened(0.23) if is_cleared else GOLD))
+				box_bg = Color("594125f2")
+				box_border = Color("e8bc7e")
+				text_ink = PAPER
+			surface.draw_rect(hitbox, box_bg)
+			surface.draw_rect(hitbox, box_border, false, 1.2 if hovered or highlight or state == "partial" else 1.0)
+			var baseline := (hitbox.position + Vector2(6.0, 3.0 + _sans.get_ascent(pixels))).round()
+			surface.draw_string(_sans, baseline, name, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels, text_ink)
 			if shortcut:
-				_map_sites[entry.id] = [hitbox, Rect2(at - Vector2(10, 10), Vector2(20, 20))]
+				_map_sites[entry.id] = [hitbox, Rect2(at - Vector2(12, 12), Vector2(24, 24))]
 	var player := origin + (leader - center) * zoom
 	surface.draw_circle(player, 12.0 if expanded else 7.5, Color("e9a45e45"), true, -1.0, true)
 	surface.draw_circle(player, 4.5 if expanded else 3.0, Color("ffe2a3"), true, -1.0, true)
 	if expanded:
-		_draw_atlas_legend(surface, Vector2(14.0, area.end.y - 12.0))
+		_draw_atlas_legend(surface, Rect2(14.0, plot.end.y + 6.0, area.size.x - 28.0, area.end.y - plot.end.y - 10.0))
 
 
-func _draw_atlas_marker(surface: Control, at: Vector2, radius: float, cleared: bool) -> void:
-	var tint := MAP_CLEARED if cleared else GOLD
-	surface.draw_circle(at, radius + 1.0, OUTLINE, true, -1.0, true)
-	surface.draw_circle(at, radius, tint, false, 1.25, true)
-	if cleared:
-		surface.draw_circle(at, radius * 0.45, tint, true, -1.0, true)
+static func resolve_site_type(entry: Dictionary, route: Dictionary) -> String:
+	var direct := str(entry.get("site_type", ""))
+	if not direct.is_empty():
+		return direct
+	var id := str(entry.get("id", ""))
+	var meta: Variant = route.get("site_meta", {}).get(id)
+	if meta is Dictionary and not str(meta.get("site_type", "")).is_empty():
+		return str(meta.get("site_type", ""))
+	if entry.has("command"):
+		return "observe"
+	if id in ["I", "X"]:
+		return "portal"
+	if str(entry.get("kind", "")) == "enemy" or id in ["A", "G", "B1", "B2"]:
+		return "combat"
+	if id == "B_MATERIAL":
+		return "supply"
+	if id in ["B_SUPPORT", "S"]:
+		return "support"
+	if id == "C":
+		return "rest"
+	return "observe"
 
 
-func _draw_atlas_legend(surface: Control, at: Vector2) -> void:
-	var pixels := maxi(12, roundi(14.0 * _unit))
-	var x := at.x
-	var y := at.y - _sans.get_ascent(pixels) * 0.36
-	surface.draw_circle(Vector2(x + 5.0, y), 4.0, Color("ffe2a3"), true, -1.0, true)
-	for entry: Array in [["当前位置", false], ["已清剿", true], ["未清剿", false]]:
-		if entry[0] != "当前位置":
-			_draw_atlas_marker(surface, Vector2(x + 5.0, y), 4.5, entry[1])
-		var legend: String = entry[0]
-		surface.draw_string(_sans, Vector2(x + 14.0, at.y).round(), legend, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels, PAPER)
-		x += _sans.get_string_size(legend, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels).x + 28.0
-	surface.draw_string(_sans, Vector2(x, at.y).round(), "点击相邻站点折返", HORIZONTAL_ALIGNMENT_LEFT, -1, pixels, MUTED)
+static func resolve_site_state(entry: Dictionary, route: Dictionary) -> Dictionary:
+	var id := str(entry.get("id", ""))
+	var states: Dictionary = route.get("site_states", {})
+	if states.has(id) and states[id] is Dictionary:
+		return states[id]
+	var cleared: Array = route.get("cleared", [])
+	if id in ["I", "X"]:
+		var ready: bool = id == "X" and cleared.has("G") and (route.get("observed", false) or cleared.size() >= 2)
+		return {"state": "utility", "tag": "可归城" if ready else "", "highlight": ready}
+	if cleared.has(id):
+		return {"state": "done", "tag": "已清"}
+	if id == "D" and route.get("observed", false):
+		return {"state": "done", "tag": "已记录"}
+	return {"state": "pending", "tag": ""}
+
+
+static func _site_type_color(site_type: String, highlight := false) -> Color:
+	match site_type:
+		"combat": return Color("d96f52")
+		"supply": return Color("e5b96f")
+		"support": return Color("ebd39b")
+		"rest": return Color("df9e57")
+		"observe": return Color("e6c88a")
+		"portal": return Color("ffd682") if highlight else Color("f2e5cd")
+	return GOLD
+
+
+static func draw_site_icon(surface: CanvasItem, at: Vector2, radius: float, site_type: String,
+		status := "pending", highlight := false) -> void:
+	var done := status == "done"
+	var partial := status == "partial"
+	var fill := _site_type_color(site_type, highlight)
+	if done:
+		fill = Color(MAP_CLEARED, 0.78)
+	elif partial:
+		fill = Color(MAP_CLEARED, 0.90)
+	var rim := Color("f0cf96") if site_type == "combat" and not done else (
+		Color("ffe2a3") if highlight or partial else Color("2a1e13"))
+	var r := radius
+	match site_type:
+		"combat":
+			var outer := PackedVector2Array([
+				at + Vector2(0.0, -r * 1.20), at + Vector2(r * 1.12, 0.0),
+				at + Vector2(0.0, r * 1.20), at + Vector2(-r * 1.12, 0.0),
+			])
+			surface.draw_colored_polygon(outer, OUTLINE)
+			var body := PackedVector2Array([
+				at + Vector2(0.0, -r * 0.98), at + Vector2(r * 0.90, 0.0),
+				at + Vector2(0.0, r * 0.98), at + Vector2(-r * 0.90, 0.0),
+			])
+			surface.draw_colored_polygon(body, fill)
+			body.append(body[0])
+			surface.draw_polyline(body, rim, 1.15, true)
+			if r >= 4.2:
+				var blade := Color("fff0d4") if not done else Color("172321")
+				var d := r * 0.44
+				surface.draw_line(at + Vector2(-d, -d), at + Vector2(d, d), blade, 1.25, true)
+				surface.draw_line(at + Vector2(d, -d), at + Vector2(-d, d), blade, 1.25, true)
+		"supply":
+			var back := Rect2(at - Vector2(r * 1.02, r * 0.90), Vector2(r * 2.04, r * 1.84))
+			surface.draw_rect(back, OUTLINE)
+			var crate := back.grow(-1.1)
+			surface.draw_rect(crate, fill)
+			surface.draw_rect(crate, OUTLINE, false, 1.0)
+			var seam_y := crate.position.y + crate.size.y * 0.34
+			surface.draw_line(Vector2(crate.position.x, seam_y), Vector2(crate.end.x, seam_y), OUTLINE, 1.1, true)
+			surface.draw_line(Vector2(at.x, crate.position.y), Vector2(at.x, crate.end.y), OUTLINE, 1.1, true)
+		"support":
+			var outer := PackedVector2Array([
+				at + Vector2(-r * 0.92, -r * 0.88), at + Vector2(r * 0.92, -r * 0.88),
+				at + Vector2(r * 0.88, r * 0.14), at + Vector2(0.0, r * 1.14),
+				at + Vector2(-r * 0.88, r * 0.14),
+			])
+			surface.draw_colored_polygon(outer, OUTLINE)
+			var shield := PackedVector2Array([
+				at + Vector2(-r * 0.74, -r * 0.70), at + Vector2(r * 0.74, -r * 0.70),
+				at + Vector2(r * 0.70, r * 0.10), at + Vector2(0.0, r * 0.92),
+				at + Vector2(-r * 0.70, r * 0.10),
+			])
+			surface.draw_colored_polygon(shield, fill)
+			var cross := Color("231911")
+			var arm := r * 0.38
+			surface.draw_line(at + Vector2(-arm, -r * 0.04), at + Vector2(arm, -r * 0.04), cross, 1.4, true)
+			surface.draw_line(at + Vector2(0.0, -arm - r * 0.04), at + Vector2(0.0, arm - r * 0.04), cross, 1.4, true)
+		"rest":
+			var outer := PackedVector2Array([
+				at + Vector2(0.0, -r * 1.14), at + Vector2(r * 1.12, r * 0.92),
+				at + Vector2(-r * 1.12, r * 0.92),
+			])
+			surface.draw_colored_polygon(outer, OUTLINE)
+			var tent := PackedVector2Array([
+				at + Vector2(0.0, -r * 0.90), at + Vector2(r * 0.88, r * 0.74),
+				at + Vector2(-r * 0.88, r * 0.74),
+			])
+			surface.draw_colored_polygon(tent, fill)
+			var door := PackedVector2Array([
+				at + Vector2(0.0, 0.0), at + Vector2(r * 0.34, r * 0.74),
+				at + Vector2(-r * 0.34, r * 0.74),
+			])
+			surface.draw_colored_polygon(door, Color("24180f"))
+		"observe":
+			var outer := PackedVector2Array([
+				at + Vector2(0.0, -r * 1.05), at + Vector2(r * 0.44, -r * 0.38),
+				at + Vector2(r * 1.14, 0.0), at + Vector2(r * 0.44, r * 0.38),
+				at + Vector2(0.0, r * 1.05), at + Vector2(-r * 0.44, r * 0.38),
+				at + Vector2(-r * 1.14, 0.0), at + Vector2(-r * 0.44, -r * 0.38),
+			])
+			surface.draw_colored_polygon(outer, OUTLINE)
+			var star := PackedVector2Array([
+				at + Vector2(0.0, -r * 0.84), at + Vector2(r * 0.33, -r * 0.28),
+				at + Vector2(r * 0.92, 0.0), at + Vector2(r * 0.33, r * 0.28),
+				at + Vector2(0.0, r * 0.84), at + Vector2(-r * 0.33, r * 0.28),
+				at + Vector2(-r * 0.92, 0.0), at + Vector2(-r * 0.33, -r * 0.28),
+			])
+			surface.draw_colored_polygon(star, fill)
+			surface.draw_circle(at, maxf(1.3, r * 0.24), Color("241a11"), true, -1.0, true)
+		"portal":
+			var outer := PackedVector2Array([
+				at + Vector2(-r * 0.96, r * 0.94), at + Vector2(-r * 0.96, -r * 0.20),
+				at + Vector2(-r * 0.56, -r * 0.94), at + Vector2(0.0, -r * 1.12),
+				at + Vector2(r * 0.56, -r * 0.94), at + Vector2(r * 0.96, -r * 0.20),
+				at + Vector2(r * 0.96, r * 0.94),
+			])
+			surface.draw_colored_polygon(outer, OUTLINE)
+			var arch := PackedVector2Array([
+				at + Vector2(-r * 0.76, r * 0.78), at + Vector2(-r * 0.76, -r * 0.16),
+				at + Vector2(-r * 0.42, -r * 0.74), at + Vector2(0.0, -r * 0.90),
+				at + Vector2(r * 0.42, -r * 0.74), at + Vector2(r * 0.76, -r * 0.16),
+				at + Vector2(r * 0.76, r * 0.78),
+			])
+			surface.draw_colored_polygon(arch, fill)
+			var gate := PackedVector2Array([
+				at + Vector2(-r * 0.34, r * 0.78), at + Vector2(-r * 0.34, -r * 0.02),
+				at + Vector2(0.0, -r * 0.34), at + Vector2(r * 0.34, -r * 0.02),
+				at + Vector2(r * 0.34, r * 0.78),
+			])
+			surface.draw_colored_polygon(gate, Color("20160f"))
+		_:
+			surface.draw_circle(at, r + 1.0, OUTLINE, true, -1.0, true)
+			surface.draw_circle(at, r, fill, true, -1.0, true)
+	if partial and r >= 4.5:
+		var dot := at + Vector2(r * 0.76, -r * 0.76)
+		surface.draw_circle(dot, maxf(2.4, r * 0.42), OUTLINE, true, -1.0, true)
+		surface.draw_circle(dot, maxf(1.7, r * 0.30), Color("ffbe5c"), true, -1.0, true)
+	elif done and r >= 5.5:
+		var badge := at + Vector2(r * 0.74, r * 0.68)
+		var br := maxf(3.6, r * 0.50)
+		surface.draw_circle(badge, br + 0.9, OUTLINE, true, -1.0, true)
+		surface.draw_circle(badge, br, Color("2d4743"), true, -1.0, true)
+		var check := PackedVector2Array([
+			badge + Vector2(-br * 0.46, 0.0),
+			badge + Vector2(-br * 0.10, br * 0.38),
+			badge + Vector2(br * 0.52, -br * 0.38),
+		])
+		surface.draw_polyline(check, Color("c8ede4"), 1.5, true)
+
+
+func _draw_atlas_legend(surface: Control, box: Rect2) -> void:
+	var pixels := maxi(12, roundi((15.0 if _large else 13.0) * _unit))
+	var ascent := _sans.get_ascent(pixels)
+	var line_h := ceilf(_sans.get_height(pixels)) + 5.0
+	var y1 := box.position.y + ascent
+	var y2 := y1 + line_h
+	var x := box.position.x
+	var mid1 := y1 - ascent * 0.34
+	# Row 1: States + right-aligned hint
+	surface.draw_string(_sans, Vector2(x, y1).round(), "状态：", HORIZONTAL_ALIGNMENT_LEFT, -1, pixels, MUTED)
+	x += _sans.get_string_size("状态：", HORIZONTAL_ALIGNMENT_LEFT, -1, pixels).x + 6.0
+	surface.draw_circle(Vector2(x + 5.0, mid1), 4.2, Color("ffe2a3"), true, -1.0, true)
+	surface.draw_string(_sans, Vector2(x + 14.0, y1).round(), "当前位置", HORIZONTAL_ALIGNMENT_LEFT, -1, pixels, PAPER)
+	x += _sans.get_string_size("当前位置", HORIZONTAL_ALIGNMENT_LEFT, -1, pixels).x + 28.0
+	draw_site_icon(surface, Vector2(x + 5.5, mid1), 5.2, "combat", "pending")
+	surface.draw_string(_sans, Vector2(x + 16.0, y1).round(), "待交互", HORIZONTAL_ALIGNMENT_LEFT, -1, pixels, GOLD)
+	x += _sans.get_string_size("待交互", HORIZONTAL_ALIGNMENT_LEFT, -1, pixels).x + 28.0
+	draw_site_icon(surface, Vector2(x + 5.5, mid1), 5.2, "supply", "partial")
+	surface.draw_string(_sans, Vector2(x + 16.0, y1).round(), "待整备", HORIZONTAL_ALIGNMENT_LEFT, -1, pixels, Color("ffd98f"))
+	x += _sans.get_string_size("待整备", HORIZONTAL_ALIGNMENT_LEFT, -1, pixels).x + 28.0
+	draw_site_icon(surface, Vector2(x + 5.5, mid1), 5.6, "observe", "done")
+	surface.draw_string(_sans, Vector2(x + 17.0, y1).round(), "已交互", HORIZONTAL_ALIGNMENT_LEFT, -1, pixels, MAP_CLEARED.lightened(0.15))
+	var tip := "点击相邻站点折返"
+	var tip_w := _sans.get_string_size(tip, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels).x
+	if box.end.x - tip_w > x + 64.0:
+		surface.draw_string(_sans, Vector2(box.end.x - tip_w, y1).round(), tip, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels, MUTED)
+	# Row 2: Site types with vector micro-icons (wraps cleanly if large font)
+	var tx := box.position.x
+	var ty := y2
+	surface.draw_string(_sans, Vector2(tx, ty).round(), "类型：", HORIZONTAL_ALIGNMENT_LEFT, -1, pixels, MUTED)
+	tx += _sans.get_string_size("类型：", HORIZONTAL_ALIGNMENT_LEFT, -1, pixels).x + 6.0
+	for item: Array in [
+		["combat", "战斗"], ["supply", "物资"], ["support", "支援"],
+		["rest", "休整"], ["observe", "观察/事件"], ["portal", "出入口"],
+	]:
+		var label: String = item[1]
+		var w := _sans.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels).x + 28.0
+		if tx + w > box.end.x and tx > box.position.x + 60.0:
+			tx = box.position.x + _sans.get_string_size("类型：", HORIZONTAL_ALIGNMENT_LEFT, -1, pixels).x + 6.0
+			ty += line_h
+		draw_site_icon(surface, Vector2(tx + 5.5, ty - ascent * 0.34), 5.2, item[0], "pending")
+		surface.draw_string(_sans, Vector2(tx + 16.0, ty).round(), label, HORIZONTAL_ALIGNMENT_LEFT, -1, pixels, PAPER)
+		tx += w
 
 
 func _is_atlas_lower_branch(at: Vector2, links: Array[PackedVector2Array]) -> bool:

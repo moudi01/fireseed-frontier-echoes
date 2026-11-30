@@ -24,6 +24,65 @@ static func matches_site_narrative(site: String, active_narrative: Variant) -> b
 		and id.get_slice("-", 2) in SITE_RECORDS.get(site, [])
 
 
+static func is_auto_narrative(active: Variant) -> bool:
+	if not active is Dictionary:
+		return false
+	var id := str(active.get("id", ""))
+	if id.is_empty() or id == "opening":
+		return false
+	var line: Variant = active.get("line")
+	if not line is Dictionary:
+		return false
+	var text := str(line.get("text", "")).strip_edges()
+	var speaker := str(line.get("speaker", "")).strip_edges()
+	if text.is_empty():
+		return false
+	if int(active.get("line_count", 0)) <= 1 and (line.get("receipt", false) or speaker.is_empty() \
+			or speaker == "行程记录" or speaker.begins_with("现场见闻")):
+		return false
+	return true
+
+
+static func build_narrative_line(active: Dictionary, view: Dictionary, party: Array) -> Dictionary:
+	var route: Dictionary = view.get("route", {})
+	var tutorial: bool = view.get("tutorial_area", false)
+	var site := str(view.get("site", ""))
+	var site_name := "林间道路"
+	if not site.is_empty() and site != "<null>":
+		site_name = str(route.get("site_names", {}).get(site, TUTORIAL_PLACES.get(site, "沿途现场") if tutorial else "沿途现场"))
+	var line: Dictionary = active.get("line", {})
+	var text := str(line.get("text", "")).strip_edges()
+	var raw_speaker := str(line.get("speaker", "")).strip_edges()
+	var speaker := {"name": "现场记录"} if line.get("receipt", false) else _resolve_speaker(raw_speaker, party)
+	return _line(site_name, speaker, text)
+
+
+static func build_narrative_scene(active: Variant, view: Dictionary, party: Array) -> Dictionary:
+	if not is_auto_narrative(active):
+		return {}
+	var record: Dictionary = active
+	var region := str(view.get("region_name", ""))
+	if region.is_empty():
+		region = "灰栎边道"
+	var id := str(record.get("id", ""))
+	var context := "战后现场" if id.ends_with("-root_win") or id.ends_with("-first_win") else "探索现场"
+	var cursor := int(record.get("cursor", 0))
+	var count := maxi(1, int(record.get("line_count", 1)))
+	var lines: Array[Dictionary] = [build_narrative_line(record, view, party)]
+	var choices: Array[Dictionary] = []
+	return {
+		"title": region + " · " + context,
+		"lines": lines,
+		"choices": choices,
+		"auto_narrative": true,
+		"narrative_id": id,
+		"narrative_cursor": cursor,
+		"narrative_count": count,
+		"has_more": cursor + 1 < count,
+		"finish_label": "继续赶路 ▸",
+	}
+
+
 static func build_site_scene(site: String, view: Dictionary, active_narrative: Variant,
 		party: Array, board: Control) -> Dictionary:
 	if site.is_empty() or site == "<null>" or view.get("route", {}).get("contact_pending", false):
@@ -32,11 +91,12 @@ static func build_site_scene(site: String, view: Dictionary, active_narrative: V
 	var tutorial: bool = view.get("tutorial_area", false)
 	var name := str(route.get("site_names", {}).get(site, TUTORIAL_PLACES.get(site, "沿途现场") if tutorial else "沿途现场"))
 	var region := str(view.get("region_name", ""))
-	var location := name if region.is_empty() else region + " · " + name
+	var header_title := _site_header_title(site, route, region, tutorial)
+	var location := name
 	var speaker := _party_speaker(party)
 	var lines: Array[Dictionary] = []
 	var choices: Array[Dictionary] = []
-	var scene := {"title": name, "lines": lines, "choices": choices}
+	var scene := {"title": header_title, "lines": lines, "choices": choices}
 	var native_line := _native_site_line(site, active_narrative, location, party)
 	if not native_line.is_empty():
 		lines.append(native_line)
@@ -67,8 +127,23 @@ static func build_site_scene(site: String, view: Dictionary, active_narrative: V
 	if lines.is_empty():
 		lines.append(_line(location, speaker, _field_line(site, route, event, not cases.is_empty())))
 	if not choices.any(func(choice: Dictionary) -> bool: return choice.get("close_only", false) or choice.get("focus_default", false)):
-		choices.append(_choice("继续赶路"))
+		var plan_decision: bool = tutorial and site == "A" and not view.get("plan_offers", []).is_empty() \
+			and str(view.get("choice_notes", {}).get("plan", "")).is_empty()
+		var close_label := "继续赶路（暂不决定）" if plan_decision else "继续赶路"
+		var close_choice := _choice(close_label)
+		close_choice["secondary"] = true
+		choices.append(close_choice)
 	return scene
+
+
+static func _site_header_title(site: String, route: Dictionary, region: String, tutorial: bool) -> String:
+	var area := region if not region.is_empty() else "沿途区域"
+	var cleared: Array = route.get("cleared", [])
+	if tutorial and ((site == "A" and "A" in cleared) or (site == "G" and "G" in cleared)):
+		return area + " · 战后整备"
+	if site in ["I", "X"]:
+		return area + " · 归路整备"
+	return area + " · 探索现场"
 
 
 static func observation_after(scene: Dictionary, view: Dictionary, party: Array) -> Dictionary:
@@ -106,17 +181,22 @@ static func _tutorial_site(site: String, view: Dictionary, party: Array, locatio
 			if settled.is_empty():
 				lines.append(_line(location, speaker, "前路清开了。刚才那一战有些打法值得记下，你来定一条。"))
 				for plan: Dictionary in view.get("plan_offers", []):
-					choices.append(_choice("登记 · " + str(plan.name), "tutorial", ["plan", plan.id],
-						false, "", "登记「%s」后，可在战前采用。\n%s" % [plan.name, plan.rule]))
+					var rule := str(plan.get("rule", "")).strip_edges()
+					var plan_choice := _choice(str(plan.name), "tutorial", ["plan", plan.id],
+						false, "", "登记「%s」后，可在战前采用。\n%s" % [plan.name, rule])
+					plan_choice["subtitle"] = rule
+					choices.append(plan_choice)
 				if not choices.is_empty():
-					choices.append(_choice("放弃登记方案", "tutorial", ["plan", "PASS"]))
+					var pass_plan := _choice("放弃登记方案", "tutorial", ["plan", "PASS"])
+					pass_plan["secondary"] = true
+					choices.append(pass_plan)
 			else:
-				lines.append(_line(location, speaker, settled))
+				lines.append(_settled_line("plan", settled, location, speaker))
 		"B_SUPPORT":
 			if lines.is_empty():
 				lines.append(_line(location, {"name": "护运站留言"}, "需要护持，就在这里登记。材料匣在另一边，不领也能继续。"))
 			if not settled.is_empty():
-				lines.append(_line(location, speaker, settled))
+				lines.append(_settled_line("support", settled, location, speaker))
 			else:
 				lines.append(_line(location, speaker, "还有人站得稳。要护持谁，你点个名。" if "G" not in cleared
 					else "根口已经清过了。这次登记只点亮护运站的提灯。"))
@@ -126,6 +206,7 @@ static func _tutorial_site(site: String, view: Dictionary, party: Array, locatio
 				var decline := _choice("暂不需要支援", "tutorial", ["support", "PASS"],
 					false, "", "本趟将不再领取护运站支援。")
 				decline["focus_default"] = true
+				decline["secondary"] = true
 				choices.append(decline)
 		"B_MATERIAL":
 			if settled.is_empty():
@@ -133,7 +214,7 @@ static func _tutorial_site(site: String, view: Dictionary, party: Array, locatio
 				choices.append(_choice("暂留原处"))
 				choices.append(_choice("领取材料", "tutorial", ["materials"], true))
 			else:
-				lines.append(_line(location, speaker, settled))
+				lines.append(_settled_line("materials", settled, location, speaker))
 		"C":
 			if lines.is_empty():
 				lines.append(_line(location, speaker, "到这里先歇一会儿。要不要继续，由我们看清以后再定。"))
@@ -156,7 +237,7 @@ static func _tutorial_site(site: String, view: Dictionary, party: Array, locatio
 			if "G" not in cleared:
 				return
 			if not settled.is_empty():
-				lines.append(_line(location, speaker, settled))
+				lines.append(_settled_line("cache", settled, location, speaker))
 			elif not view.get("gear_offers", []).is_empty():
 				var available := int(view.get("gear_claims", 0)) > 0
 				var news := "前方就是归路。旧巡路队的箱子里留了装备，可以挑一件带走。"
@@ -166,10 +247,14 @@ static func _tutorial_site(site: String, view: Dictionary, party: Array, locatio
 				for item: String in view.get("gear_offers", []):
 					var name := str(view.get("gear_offer_names", {}).get(item, item))
 					var fit := "有适配兵种" if item in view.get("gear_compatible", []) else "暂无适配兵种"
-					choices.append(_choice("领取 · " + name, "tutorial", ["cache", item], false,
+					var gear_choice := _choice("领取 · " + name, "tutorial", ["cache", item], false,
 						"" if available else "本趟装备领取额度已用完。",
-						"消耗一次领取额度，将「%s」收入行囊。队伍中%s。" % [name, fit], available))
-				choices.append(_choice("放弃装备", "tutorial", ["cache", "PASS"]))
+						"消耗一次领取额度，将「%s」收入行囊。队伍中%s。" % [name, fit], available)
+					gear_choice["subtitle"] = "队伍中" + fit
+					choices.append(gear_choice)
+				var pass_gear := _choice("放弃装备", "tutorial", ["cache", "PASS"])
+				pass_gear["secondary"] = true
+				choices.append(pass_gear)
 			else:
 				lines.append(_line(location, speaker, "这里已经清过了。沿着旧路往前，就是归路。"))
 		"X":
@@ -195,7 +280,7 @@ static func _location_actions(site: String, view: Dictionary, choices: Array[Dic
 		var scouting: Dictionary = view.get("scouting", {})
 		var early: bool = not scouting.is_empty() and not scouting.get("ready", false)
 		choices.append(_choice("留在此处"))
-		var label := "提前返城" if early else "安全归城"
+		var label := ("从入口提前返城" if site == "I" else "提前返城") if early else "安全归城"
 		var confirmation := "结束本趟远征并带回已有收获。"
 		if early:
 			confirmation = "侦路目标尚未达成。提前返城将结束本趟探索，补给不退，下次须重新完成两战与远眺记录。"
@@ -297,6 +382,31 @@ static func _observation_next(view: Dictionary) -> String:
 	return "本趟还缺%s。补齐再回城，请许苇核对旧日志。" % "、".join(missing)
 
 
+static func _settled_line(kind: String, settled: String, location: String, speaker: Dictionary) -> Dictionary:
+	match kind:
+		"materials":
+			if settled.contains("放弃"):
+				return _line(location, speaker, "这箱军需我们决定留在这里，不再动它了。")
+			return _line(location, speaker, "箱子里的军需都收进随行包裹了，安全回城就能入库。")
+		"plan":
+			if settled.contains("放弃"):
+				return _line(location, speaker, "刚才那一战的打法我们没有额外登记，继续往前走吧。")
+			if settled.begins_with("已登记"):
+				return _line(location, speaker, "刚才那套%s的打法已经记下来了，后面战前就能直接采用。" % settled.trim_prefix("已登记"))
+		"support":
+			if settled.contains("放弃"):
+				return _line(location, speaker, "护运站的登记先记下了，这趟暂不需要这里的护持。")
+			if settled.begins_with("已领取支援 · "):
+				return _line(location, speaker, "护运站的护持已经办妥，%s。" % settled.trim_prefix("已领取支援 · "))
+			return _line(location, speaker, "护运站的提灯已经点亮登记，我们可以继续赶路了。")
+		"cache":
+			if settled.contains("放弃"):
+				return _line(location, speaker, "箱子里的旧装备我们没有带走，前面就是归路了。")
+			if settled.begins_with("已领取"):
+				return _line(location, speaker, "旧巡路队箱子里的%s已经收进行囊了，沿着前路就能归城。" % settled.trim_prefix("已领取"))
+	return _line(location, {"name": "现场记录"}, settled)
+
+
 static func _native_site_line(site: String, active: Variant, location: String, party: Array) -> Dictionary:
 	if not matches_site_narrative(site, active):
 		return {}
@@ -306,11 +416,17 @@ static func _native_site_line(site: String, active: Variant, location: String, p
 	if line.get("receipt", false) or text.is_empty() or speaker.is_empty() \
 			or speaker == "行程记录" or speaker.begins_with("现场见闻"):
 		return {}
+	return _line(location, _resolve_speaker(speaker, party), text)
+
+
+static func _resolve_speaker(speaker: String, party: Array) -> Dictionary:
+	if speaker.is_empty():
+		return {"name": "现场记录"}
 	var id := speaker.trim_prefix("队员 ")
 	for member: Dictionary in party:
 		if id == str(member.get("instance_id", "")) or speaker == _member_name(member):
-			return _line(location, {"name": _member_name(member), "portrait": member.get("portrait", "")}, text)
-	return _line(location, {"name": speaker}, text)
+			return {"name": _member_name(member), "portrait": member.get("portrait", "")}
+	return {"name": speaker}
 
 
 static func _party_speaker(party: Array) -> Dictionary:

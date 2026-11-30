@@ -38,6 +38,7 @@ const CitadelRingKit = preload("res://citadel_ring_kit.gd")
 const FortressKit = preload("res://fortress_kit.gd")
 signal explore_pose(center: Vector2)
 signal explore_arrived
+signal explore_pipeline_ready
 
 const COMMANDER_EXPLORE_MODEL := "res://assets/heroes/H07_Runtime.glb"
 const COMMANDER_DEDICATED_MODEL := "res://assets/commander/Commander_Runtime.glb"
@@ -134,7 +135,13 @@ var ado_preview: SubViewport
 var ado_preview_drawn := false
 var _explore_active := false
 var _explore_tween: Tween
+var _explore_idle_tween: Tween
 var _explore_track := PackedVector2Array()
+var _explore_pending_track := PackedVector2Array()
+var _explore_pending_axis := Vector2.ZERO
+var _explore_track_duration := 0.16
+var _explore_pipeline_emitted := false
+var _explore_hold_active := false
 var _explore_travel := 0.0
 var _explore_axis := Vector2.ZERO
 var explore_commander_asset := ""
@@ -468,7 +475,7 @@ func _explore_material_cache() -> Node3D:
 		plank.size = part[1]
 		plank.material = tones[part[2]]
 		var model_part := MeshInstance3D.new()
-		model_part.position = part[0]
+		model_part.position = part[0] + Vector3(0.48, 0.0, -0.44)
 		model_part.mesh = plank
 		crate.add_child(model_part)
 	return crate
@@ -704,7 +711,7 @@ func _schedule_board_draw() -> void:
 			RenderingServer.frame_post_draw.connect(_finish_warmup, CONNECT_ONE_SHOT)
 	elif not visible or window_hidden:
 		viewport_3d.render_target_update_mode = SubViewport.UPDATE_DISABLED
-	elif (not battle_id.is_empty() or explore_walking()) and not focused_pause:
+	elif (not battle_id.is_empty() or explore_in_stride()) and not focused_pause:
 		viewport_3d.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	else:
 		viewport_3d.render_target_update_mode = SubViewport.UPDATE_ONCE
@@ -933,15 +940,38 @@ func explore_walking() -> bool:
 	return _explore_tween != null and _explore_tween.is_running()
 
 
+func _explore_idle_grace() -> bool:
+	return _explore_idle_tween != null and _explore_idle_tween.is_running()
+
+
+func explore_in_stride() -> bool:
+	return explore_walking() or _explore_idle_grace()
+
+
+func set_explore_hold(holding: bool) -> void:
+	_explore_hold_active = holding
+	if not holding and _explore_idle_grace() and not explore_walking():
+		if is_instance_valid(_explore_idle_tween):
+			_explore_idle_tween.kill()
+		_enter_explore_idle()
+
+
 func clear_explore_party() -> void:
 	if not _explore_active:
 		return
 	if is_instance_valid(_explore_tween):
 		_explore_tween.kill()
 	_explore_tween = null
+	if is_instance_valid(_explore_idle_tween):
+		_explore_idle_tween.kill()
+	_explore_idle_tween = null
 	explore_commander_asset = ""
 	_explore_axis = Vector2.ZERO
+	_explore_pending_axis = Vector2.ZERO
 	_explore_track.clear()
+	_explore_pending_track.clear()
+	_explore_pipeline_emitted = false
+	_explore_hold_active = false
 	_explore_active = false
 	_keep_actors([])
 	if is_instance_valid(camera):
@@ -968,12 +998,29 @@ func apply_explore(position: Vector2, facing: int, path: PackedVector2Array,
 	if is_ready and warmup_pawn == null and not actors.has(COMMANDER_EXPLORE_ID):
 		_attach_explore_commander()
 	if entering or _explore_track.is_empty() or (reduced and explore_walking()):
+		_explore_pending_track.clear()
 		_explore_axis = Vector2.ZERO
 		_set_explore_track(PackedVector2Array([position]))
 	elif animate and path.size() >= 2:
-		_explore_axis = axis
-		_set_explore_track(PackedVector2Array([position]) if reduced else path)
+		if reduced:
+			_explore_pending_track.clear()
+			_explore_axis = axis
+			_set_explore_track(PackedVector2Array([position]))
+		elif explore_walking() and _explore_pending_track.is_empty() and _explore_track.size() >= 2 \
+				and _explore_track[-1].is_equal_approx(path[0]):
+			_explore_pending_track = path
+			_explore_pending_axis = axis
+		elif explore_walking() and not _explore_pending_track.is_empty() \
+				and _explore_pending_track[-1].is_equal_approx(path[0]):
+			for index in range(1, path.size()):
+				_explore_pending_track.append(path[index])
+			_explore_pending_axis = axis
+		else:
+			_explore_pending_track.clear()
+			_explore_axis = axis
+			_set_explore_track(path)
 	elif not explore_walking() and not _explore_track[-1].is_equal_approx(position):
+		_explore_pending_track.clear()
 		_explore_axis = Vector2.ZERO
 		_set_explore_track(PackedVector2Array([position]))
 	else:
@@ -1006,15 +1053,21 @@ func _set_explore_track(track: PackedVector2Array) -> void:
 	if is_instance_valid(_explore_tween):
 		_explore_tween.kill()
 	_explore_tween = null
+	if is_instance_valid(_explore_idle_tween):
+		_explore_idle_tween.kill()
+	_explore_idle_tween = null
+	_explore_pipeline_emitted = false
 	_explore_track = track
 	_sample_explore_track(0.0)
 	var count := track.size() - 1
 	if count <= 0:
 		_finish_explore_track()
 		return
+	_explore_track_duration = minf(1.65, count * 0.16)
 	_explore_tween = create_tween().bind_node(self)
-	_explore_tween.tween_method(_sample_explore_track, 0.0, float(count), minf(1.65, count * 0.16))
+	_explore_tween.tween_method(_sample_explore_track, 0.0, float(count), _explore_track_duration)
 	_explore_tween.finished.connect(_finish_explore_track)
+	_schedule_board_draw()
 
 
 func _sample_explore_track(progress: float) -> void:
@@ -1030,11 +1083,18 @@ func _sample_explore_track(progress: float) -> void:
 		pawn.destination = pawn.position
 		pawn.heading = yaw
 		pawn.rotation.y = lerp_angle(pawn.rotation.y, yaw, 0.26) if _explore_track.size() > 1 else yaw
-		if explore_walking():
+		if explore_in_stride():
 			var clip := "board/" + pawn.move_clip
 			if pawn.player.current_animation != clip or not pawn.player.is_playing():
 				pawn.player.play(clip, 0.10, 1.65)
 	explore_pose.emit(foot)
+	if not _explore_pipeline_emitted and _explore_pending_track.is_empty() \
+			and _explore_hold_active and _explore_track.size() >= 2 and explore_walking():
+		var count := float(_explore_track.size() - 1)
+		var remaining_time := maxf(0.0, (count - progress) / count) * _explore_track_duration
+		if progress >= count - 0.22 or remaining_time <= 0.05:
+			_explore_pipeline_emitted = true
+			explore_pipeline_ready.emit()
 
 
 func explore_ground_foot() -> Vector2:
@@ -1052,7 +1112,34 @@ func _explore_track_direction(progress: float) -> Vector2:
 
 
 func _finish_explore_track() -> void:
+	if not _explore_pending_track.is_empty():
+		var next_track := _explore_pending_track
+		_explore_pending_track = PackedVector2Array()
+		_explore_axis = _explore_pending_axis
+		_explore_pending_axis = Vector2.ZERO
+		_set_explore_track(next_track)
+		return
 	_explore_tween = null
+	var pawn: Hero = actors.get(COMMANDER_EXPLORE_ID, {}).get("node")
+	if pawn != null:
+		if reduced:
+			pawn.snap(pawn.position, pawn.heading, false, true)
+		elif _explore_hold_active:
+			if is_instance_valid(_explore_idle_tween):
+				_explore_idle_tween.kill()
+			_explore_idle_tween = create_tween().bind_node(self)
+			_explore_idle_tween.tween_interval(0.12)
+			_explore_idle_tween.tween_callback(_enter_explore_idle)
+		else:
+			_enter_explore_idle()
+	_schedule_board_draw()
+	explore_arrived.emit()
+
+
+func _enter_explore_idle() -> void:
+	_explore_idle_tween = null
+	if explore_walking():
+		return
 	var pawn: Hero = actors.get(COMMANDER_EXPLORE_ID, {}).get("node")
 	if pawn != null:
 		if reduced:
@@ -1060,7 +1147,6 @@ func _finish_explore_track() -> void:
 		else:
 			pawn.player.play(pawn.guard_clip, 0.10)
 	_schedule_board_draw()
-	explore_arrived.emit()
 
 
 func _supports_enemy(kind: String) -> bool:

@@ -241,18 +241,48 @@ def describe(game):
     return '\n'.join(lines)
 
 
+def site_type(game,n,prop=None):
+    if prop is not None:return 'observe'
+    s=current(game)
+    if n in ('I','X'):return 'portal'
+    if s and n in s['boards']:return 'combat'
+    if n=='B_MATERIAL':return 'supply'
+    if n in ('B_SUPPORT','S'):return 'support'
+    if game.s.get('mission')=='TUTORIAL':
+        if n=='C':return 'rest'
+        if n=='D':return 'observe'
+    event=game.manifest_region.get('events',{}).get(n)
+    if event:
+        cat=game.cat.events.get(event.get('event_id'),{})
+        tags=set(cat.get('tags',[]))
+        title=str(cat.get('name',''))
+        if event.get('material_commission') or 'supply' in tags or 'cache' in tags or any(w in title for w in ('物资','补给','材料','箱','匣','装备')):
+            return 'supply'
+        if 'support' in tags or 'service' in tags or 'aid' in tags or any(w in title for w in ('护运','救护','医疗','支援')):
+            return 'support'
+        if 'rest' in tags or 'camp' in tags or any(w in title for w in ('营地','歇脚','休整')):
+            return 'rest'
+        return 'observe'
+    names={row['id']:row['name'] for row in game.layout['nodes']}
+    label=str(names.get(n,''))
+    if any(w in label for w in ('营地','歇脚','休整')):return 'rest'
+    if any(w in label for w in ('救护','护运','支援')):return 'support'
+    if any(w in label for w in ('物资','补给','材料','箱','匣')):return 'supply'
+    return 'observe'
+
+
 def public(game):
     if not active(game):return None
     s=current(game);now=visible(game);objects=[]
     names={n['id']:n['name'] for n in game.layout['nodes']}
     for n in s['objects_seen']:
         p=s['anchors'][n];kind='enemy' if n in s['boards'] else 'event' if n in game.manifest_region['events'] else 'site'
-        objects.append({'id':n,'name':names.get(n,n),'position':p,'kind':kind,'visible':key(p) in now,
+        objects.append({'id':n,'name':names.get(n,n),'position':p,'kind':kind,'site_type':site_type(game,n),'visible':key(p) in now,
                         'cleared':n in game.current['cleared'],'near':distance(s['position'],p)<=2,
                         'lamp':s['lamps'].get(n)})
     for prop in s['props']:
         if key(prop['position']) in s['discovered']:
-            objects.append({**deepcopy(prop),'visible':key(prop['position']) in now,
+            objects.append({**deepcopy(prop),'site_type':site_type(game,prop.get('site',''),prop),'visible':key(prop['position']) in now,
                             'near':distance(prop['position'],s['position'])<=1,'lamp':None,'cleared':False})
     binding=s['boards'].get(game.s['site'])
     preview=[]

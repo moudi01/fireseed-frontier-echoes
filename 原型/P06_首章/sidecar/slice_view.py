@@ -122,6 +122,8 @@ SITES = {'I', 'A', 'B', 'B1', 'B2', 'B_SUPPORT', 'B_MATERIAL', 'C', 'D', 'U', 'V
 STANCES = {'advance': '推进', 'hold': '固守', 'flank': '包抄', 'evade': '避险'}
 UNIT_NAMES = {'S01': '盾兵', 'S02': '近战兵', 'S03': '弓兵',
               'M01': '护运枪卫', 'M02': '野战药师', 'M03': '弩机匠', 'M04': '雾术师'}
+UNIT_SHORT = {'S01': '盾', 'S02': '战', 'S03': '弓',
+              'M01': '枪', 'M02': '药', 'M03': '弩', 'M04': '雾'}
 TUTORIAL_BATTLES = ('INTRO-EN01', 'TUT01-ROOT')
 TUTORIAL_PLANS = ('PL01', 'PL02', 'PL05')
 PLAN_ID = r'PL\d{2}'
@@ -309,6 +311,7 @@ def member_view(m):
                                       'facing', 'injury_days', 'cost', 'level', 'xp', 'stance', 'erosion')}
     row['name'] = row['name'] or NAMES.get(row['unit_id'])
     row['display_name'] = row['name'] or member_label(row['unit_id'], row['instance_id'])
+    row['badge'] = member_badge(row['unit_id'], row['instance_id'], row['name'])
     row['max_hp'] = m['stats']['hp']
     row['stats'] = {key: m['stats'].get(key, 0) for key in ('physical_attack', 'magic_attack',
                     'healing_power', 'physical_defense', 'magic_defense')}
@@ -322,6 +325,18 @@ def member_label(kind, instance_id):
     name = UNIT_NAMES.get(kind, '队员')
     suffix = instance_id.rsplit('-', 1)[-1]
     return f'{name} {suffix}'
+
+
+def member_badge(kind, instance_id, name=None):
+    short = UNIT_SHORT.get(kind)
+    suffix = str(instance_id).rsplit('-', 1)[-1] if instance_id else ''
+    if short:
+        return f'{short}{suffix}' if suffix else short
+    clean = str(name or '').strip()
+    if clean and clean != kind and clean not in UNIT_NAMES.values():
+        return clean[:2]
+    base = (clean or UNIT_NAMES.get(kind) or '队')[:1]
+    return f'{base}{suffix}' if suffix and len(suffix) <= 2 else (clean[:2] or base)
 
 
 def gear_name(catalog, template):
@@ -897,6 +912,110 @@ def departure_cost(game):
     return game.cat.multi['profiles'][selected['profile']]['departure_supply_cost']
 
 
+def _classify_site_type(game, details, site_id, is_prop=False):
+    if is_prop:
+        return 'observe'
+    if site_id in ('I', 'X'):
+        return 'portal'
+    if details and site_id in details.get('boards', {}):
+        return 'combat'
+    if site_id == 'B_MATERIAL':
+        return 'supply'
+    if site_id in ('B_SUPPORT', 'S'):
+        return 'support'
+    if game.s.get('mission') == 'TUTORIAL':
+        if site_id == 'C':
+            return 'rest'
+        if site_id == 'D':
+            return 'observe'
+    events = (game.manifest_region or {}).get('events', {})
+    event = events.get(site_id)
+    if event:
+        cat = game.cat.events.get(event.get('event_id'), {})
+        tags = set(cat.get('tags', []))
+        title = str(cat.get('name', ''))
+        if event.get('material_commission') or 'supply' in tags or 'cache' in tags \
+                or any(w in title for w in ('物资', '补给', '材料', '箱', '匣', '装备')):
+            return 'supply'
+        if 'support' in tags or 'service' in tags or 'aid' in tags \
+                or any(w in title for w in ('护运', '救护', '医疗', '支援')):
+            return 'support'
+        if 'rest' in tags or 'camp' in tags or any(w in title for w in ('营地', '歇脚', '休整')):
+            return 'rest'
+        return 'observe'
+    names = {n['id']: n['name'] for n in game.layout['nodes']}
+    label = str(names.get(site_id, ''))
+    if any(w in label for w in ('营地', '歇脚', '休整')):
+        return 'rest'
+    if any(w in label for w in ('救护', '护运', '支援')):
+        return 'support'
+    if any(w in label for w in ('物资', '补给', '材料', '箱', '匣')):
+        return 'supply'
+    return 'observe'
+
+
+def _compute_site_state(game, details, current, site_id):
+    state = game.s
+    cleared = current.get('cleared', [])
+    if state.get('mission') == 'TUTORIAL':
+        trip = state.get('tutorial_trip') or {}
+        choices = trip.get('choices', {})
+        if site_id == 'A':
+            if 'A' not in cleared:
+                return {'state': 'pending', 'tag': '未清'}
+            if 'plan' not in choices:
+                return {'state': 'partial', 'tag': '待定方案'}
+            return {'state': 'done', 'tag': '已清'}
+        if site_id == 'G':
+            if 'G' not in cleared:
+                return {'state': 'pending', 'tag': '未清'}
+            if 'cache' not in choices and bool(trip.get('gear_offers')):
+                return {'state': 'partial', 'tag': '待领装备'}
+            return {'state': 'done', 'tag': '已清'}
+        if site_id == 'B_SUPPORT':
+            if 'support' not in choices:
+                return {'state': 'pending', 'tag': '未交互'}
+            return {'state': 'done', 'tag': '已弃' if choices['support'].get('choice') == 'PASS' else '已领'}
+        if site_id == 'B_MATERIAL':
+            if 'materials' not in choices:
+                return {'state': 'pending', 'tag': '未领取'}
+            return {'state': 'done', 'tag': '已弃' if choices['materials'].get('choice') == 'PASS' else '已取'}
+        if site_id == 'D':
+            return {'state': 'done', 'tag': '已记录'} if trip.get('observation') else {'state': 'pending', 'tag': '待记录'}
+        if site_id == 'C':
+            records = state.get('narrative', {}).get('records', {})
+            exp_no = state.get('expedition_no', 1)
+            rested = (state.get('site') == 'C'
+                      or 'C' in current.get('visited', [])
+                      or f'trip-{exp_no}-rest' in records
+                      or any(k.endswith('-rest') for k in records))
+            return {'state': 'done', 'tag': '已歇脚'} if rested else {'state': 'pending', 'tag': '未交互'}
+        if site_id == 'I':
+            return {'state': 'utility', 'tag': ''}
+        if site_id == 'X':
+            can_return = 'G' in cleared and 'A' in cleared and bool(trip.get('observation'))
+            return {'state': 'utility', 'tag': '可归城' if can_return else '', 'highlight': can_return}
+        return {'state': 'pending', 'tag': '待交互'}
+    if site_id == 'I':
+        return {'state': 'utility', 'tag': ''}
+    if site_id == 'X':
+        can_return = 'G' in cleared
+        return {'state': 'utility', 'tag': '可归城' if can_return else '', 'highlight': can_return}
+    if details and site_id in details.get('boards', {}):
+        return {'state': 'done', 'tag': '已清'} if site_id in cleared else {'state': 'pending', 'tag': '未清'}
+    if site_id == 'S':
+        return {'state': 'done', 'tag': '已用'} if current.get('station_used') else {'state': 'pending', 'tag': '待交互'}
+    event_visits = current.get('events') or current.get('event_visits') or {}
+    visit = event_visits.get(site_id)
+    if isinstance(visit, dict):
+        if visit.get('state') in ('RESOLVED', 'DECLINED'):
+            return {'state': 'done', 'tag': '已办'}
+        return {'state': 'pending', 'tag': '待交互'}
+    if site_id in current.get('visited', []):
+        return {'state': 'done', 'tag': '已办'}
+    return {'state': 'pending', 'tag': '待交互'}
+
+
 def route_view(game):
     import region_space as space
     layout = game.layout
@@ -938,6 +1057,8 @@ def route_view(game):
             'map_bounds': list(space.bounds(details)) if state['phase'] == 'EXPLORE' else [],
             'safe_return': state['phase'] == 'EXPLORE' and (here == 'I' or exit_ready),
             'site_names': labels,
+            'site_meta': {n: {'site_type': _classify_site_type(game, details, n)} for n in details['objects_seen']},
+            'site_states': {n: _compute_site_state(game, details, current, n) for n in details['objects_seen']},
             'deployment_error': deployment_error(game, encounter['board_id']) if encounter else '',
             'next_regions': [{'id': key, 'name': game.cat.regions[key]['name']} for key in next_regions],
             'camp': bool(next_regions) and not current['camp_used'],
@@ -1185,7 +1306,11 @@ def battle_view(game):
                     row['pin_until'] = blocked
         side, kind = actor['side'], actor['kind']
         ordinals[side] += 1
-        row['badge'] = f"{'我' if side == 'player' else '敌'}{ordinals[side]}"
+        if side == 'player':
+            p_name = actor.get('name') if actor.get('name') != kind else NAMES.get(kind)
+            row['badge'] = member_badge(kind, actor.get('id', ''), p_name)
+        else:
+            row['badge'] = f'敌{ordinals[side]}'
         fallback = (UNIT_NAMES.get(kind) or NAMES.get(kind) if side == 'player'
                     else game.cat.enemy_templates.get(kind, {}).get('name'))
         row['display_name'] = (actor.get('name') if actor.get('name') != kind else None) or fallback or (
@@ -2252,9 +2377,12 @@ def finale_view(game):
 
 def resource_view(state):
     bank, warehouse, party = state['bank'], state['warehouse'], state['party']
+    carried = state.get('materials') or {}
     return {'copper': bank['copper'], 'crystal': bank['crystal'],
             'warehouse': {material: warehouse.get(material, 0)
                           for material in ('iron', 'fiber', 'herb', 'crystal_shard')},
+            'carried': {material: carried.get(material, 0)
+                        for material in ('iron', 'fiber', 'herb', 'crystal_shard')},
             'expedition_used': sum(member['cost'] for member in party) + state['escort_reserved_cost'],
             'battle_used': sum(member['cost'] for member in party if member['deployed'])}
 
@@ -2463,6 +2591,13 @@ def make_presentation(game, ledger, primary, *, battle_board=None, committed_sav
             map_fields = ('version', 'position', 'facing', 'steps', 'cells', 'objects',
                           'contact', 'deploy_cells', 'battle_cells', 'summary', 'last_walk')
             board = {key: field[key] for key in map_fields}
+            details = region_space.current(game)
+            board['objects'] = [
+                {**obj, 'site_type': obj.get('site_type') or _classify_site_type(
+                    game, details, obj.get('site') if obj.get('command') else obj.get('id', ''),
+                    bool(obj.get('command')))}
+                for obj in board.get('objects', [])
+            ]
             binding = field['battle_binding']
             if field['battle_cells'] and binding and (binding['board_id'] in HUNT_BOARD_ART
                     or is_regional_dual_flank(game.s.get('region'), binding['board_id'])
@@ -2475,7 +2610,11 @@ def make_presentation(game, ledger, primary, *, battle_board=None, committed_sav
                 board['enemy_preview'] = [
                     {'name': game.cat.enemy_templates.get(row['kind'], {}).get('name') or row['kind'],
                      'id': row['id'], 'kind': row['kind'], 'side': row['side'],
-                     'position': row['pos'], 'facing': row['facing'], 'hp': row['hp'], 'badge': f'敌{index}'}
+                     'position': row['pos'], 'facing': row['facing'], 'hp': row['hp'], 'badge': f'敌{index}',
+                     'stats': row.get('stats', {}), 'range': row.get('range', 1),
+                     'attack_type': row.get('attack_type', 'PHYS'),
+                     'moves': [{'name': m.get('name', ''), 'windup': m.get('windup', 0), 'range': m.get('range', 0)}
+                               for m in row.get('moves', []) if m.get('name')]}
                     for index, row in enumerate(map(enemy_actor, field['preview']), 1)
                 ]
     danger = None

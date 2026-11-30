@@ -547,7 +547,7 @@ func _at_defaults() -> bool:
 
 func _draw_hints() -> void:
 	var x := -27.0
-	var y := -19.0
+	var y := -23.0 if _large else -20.0
 	var px := 19 if _large else 17
 	var keys := ["Esc", "Enter", "←→", "↑↓"]
 	var labels := ["返回", "切换", "调节", "选择"]

@@ -1,11 +1,32 @@
 extends Button
 
-const NAME_INK := Color("e6daca")
+const DEPLOYED_BG := Color("3a2d20")
+const DEPLOYED_BORDER := Color("8c7453")
+const DEPLOYED_STRIPE := Color("c79e5c")
+const DEPLOYED_NAME := Color("f2e6d2")
+const DEPLOYED_PILL_BG := Color("c79e5c")
+const DEPLOYED_PILL_INK := Color("1d150e")
+const DEPLOYED_ICON := Color("dfc191")
+const DEPLOYED_HP := Color("7d9458")
+
+const RESERVE_BG := Color("1c1612")
+const RESERVE_BORDER := Color("44392e")
+const RESERVE_NAME := Color("8e8273")
+const RESERVE_PILL_BG := Color("2e261f")
+const RESERVE_PILL_BORDER := Color("4a3f34")
+const RESERVE_PILL_INK := Color("8f8272")
+const RESERVE_ICON := Color("6e6357")
+const RESERVE_HP := Color("525846")
+
+const INJURED_PILL_BG := Color("472718")
+const INJURED_PILL_BORDER := Color("df9362")
+const INJURED_PILL_INK := Color("f4b487")
+
+const NAME_INK := Color("f2e6d2")
 const BRASS := Color("c5af90")
-const QUIET_INK := Color("aa9e8b")
-const MOSS := Color("7c875a")
-const SEPARATOR := Color(0.70, 0.61, 0.47, 0.23)
-const NAME_LEFT := 39.0
+const QUIET_INK := Color("8e8273")
+const MOSS := Color("7d9458")
+const NAME_LEFT := 41.0
 
 var _name_label: Label
 var _status_label: Label
@@ -14,10 +35,12 @@ var _unit_id := ""
 var _large := false
 var _selected := false
 var _deployed := false
+var _home := false
 var _injured := false
 var _health := 0.0
 var _bar_left := 0.0
 var _bar_width := 0.0
+var _pill_rect := Rect2()
 var _interactive := true
 
 
@@ -31,7 +54,7 @@ func _init() -> void:
 			"font_focus_color", "font_disabled_color", "font_outline_color"]:
 		add_theme_color_override(item, Color.TRANSPARENT)
 	_name_label = _make_label(HORIZONTAL_ALIGNMENT_LEFT)
-	_status_label = _make_label(HORIZONTAL_ALIGNMENT_RIGHT)
+	_status_label = _make_label(HORIZONTAL_ALIGNMENT_CENTER)
 	_hp_label = _make_label(HORIZONTAL_ALIGNMENT_RIGHT)
 	add_child(_name_label)
 	add_child(_status_label)
@@ -49,12 +72,13 @@ func present(member: Dictionary, member_name: String, selected: bool, large: boo
 	_unit_id = str(member.get("unit_id", ""))
 	_large = large
 	_interactive = interactive
+	_home = home
 	if not interactive:
 		focus_mode = FOCUS_NONE
 		mouse_default_cursor_shape = CURSOR_ARROW
 		mouse_filter = MOUSE_FILTER_PASS
 	_selected = selected
-	_deployed = bool(member.get("deployed", false))
+	_deployed = bool(member.get("deployed", false)) and not home
 	var injury := int(member.get("injury_days", 0))
 	_injured = injury > 0
 	var hp := int(member.get("hp", 0))
@@ -69,25 +93,32 @@ func present(member: Dictionary, member_name: String, selected: bool, large: boo
 	text = member_name
 	autowrap_mode = TextServer.AUTOWRAP_OFF
 	size_flags_horizontal = SIZE_EXPAND_FILL
-	custom_minimum_size.y = 62.0 if large else 54.0
+	custom_minimum_size.y = 64.0 if large else 56.0
 	_name_label.text = member_name
-	_style_label(_name_label, font, 18 if large else 16, NAME_INK.lightened(0.12) if selected else NAME_INK)
-	var accent := Color("df9c80") if _injured else (BRASS if _deployed else QUIET_INK)
-	_style_label(_status_label, font, 15 if large else 13, accent)
-	_style_label(_hp_label, font, 15 if large else 13, NAME_INK)
+	var name_ink := DEPLOYED_NAME if _deployed else (RESERVE_NAME.lightened(0.22) if selected else RESERVE_NAME)
+	if _deployed and selected:
+		name_ink = Color("fff6e5")
+	_style_label(_name_label, font, 18 if large else 16, name_ink)
+	var status_ink := INJURED_PILL_INK if _injured else (DEPLOYED_PILL_INK if _deployed else RESERVE_PILL_INK)
+	_style_label(_status_label, font, 14 if large else 12, status_ink)
+	var hp_ink := DEPLOYED_NAME if _deployed else Color("827668")
+	_style_label(_hp_label, font, 15 if large else 13, hp_ink)
 	_layout()
 
 
 func _layout() -> void:
 	var hp_width := ceilf(_label_width(_hp_label)) + 4.0
-	var status_width := ceilf(_label_width(_status_label)) + 4.0
-	_bar_left = 11.0
-	_bar_width = maxf(1.0, size.x - hp_width - 24.0)
-	var status_left := size.x - status_width - 9.0
-	var first_line := 29.0 if _large else 24.0
-	_place_label(_name_label, Rect2(NAME_LEFT, 4.0, status_left - NAME_LEFT - 3.0, first_line))
-	_place_label(_status_label, Rect2(status_left, 4.0, status_width, first_line))
-	_place_label(_hp_label, Rect2(size.x - hp_width - 9.0, size.y - 24.0, hp_width, 19.0))
+	var pill_pad_x := 8.0 if _large else 7.0
+	var pill_w := ceilf(_label_width(_status_label)) + pill_pad_x * 2.0
+	var pill_h := 24.0 if _large else 20.0
+	var pill_y := 5.0 if _large else 5.0
+	_pill_rect = Rect2(size.x - pill_w - 8.0, pill_y, pill_w, pill_h)
+	_bar_left = 12.0
+	_bar_width = maxf(1.0, size.x - hp_width - 25.0)
+	var first_line := 28.0 if _large else 24.0
+	_place_label(_name_label, Rect2(NAME_LEFT, 4.0, _pill_rect.position.x - NAME_LEFT - 5.0, first_line))
+	_place_label(_status_label, _pill_rect)
+	_place_label(_hp_label, Rect2(size.x - hp_width - 8.0, size.y - 24.0, hp_width, 19.0))
 	queue_redraw()
 
 
@@ -106,23 +137,45 @@ func _draw() -> void:
 		return
 	var face := Rect2(Vector2.ZERO, size).grow(-1.0)
 	var upper := 18.0 if _large else 16.0
-	draw_rect(face, Color("2b221b"))
+	var bg := DEPLOYED_BG if _deployed else RESERVE_BG
+	var border := DEPLOYED_BORDER if _deployed else RESERVE_BORDER
+	draw_rect(face, bg)
+	if _deployed:
+		draw_rect(Rect2(Vector2(1.0, 2.0), Vector2(3.0, size.y - 4.0)), DEPLOYED_STRIPE)
 	if _selected:
-		draw_rect(face, Color("b0765933"))
-		draw_rect(Rect2(Vector2(1.0, 3.0), Vector2(3.0, size.y - 6.0)), Color("b64f3e"))
+		draw_rect(face, Color("b6553e2e") if _deployed else Color("b0765924"))
+		draw_rect(Rect2(Vector2(1.0, 2.0), Vector2(3.5, size.y - 4.0)), Color("d65a42"))
 	if _interactive and (is_hovered() or is_pressed()):
-		draw_rect(face, Color(0.77, 0.65, 0.49, 0.15 if is_pressed() else 0.08))
-	draw_rect(face, Color("c6a281") if has_focus() else SEPARATOR, false, 1.0)
-	_draw_diamond(self, Vector2(10.0, upper), 2.7, BRASS if _deployed else QUIET_INK, _deployed)
-	_draw_role(self, Vector2(24.0, upper), _unit_id, _large, BRASS if _deployed else QUIET_INK)
+		draw_rect(face, Color(0.82, 0.68, 0.49, 0.16 if is_pressed() else 0.09))
+	var frame_color := Color("dfb885") if has_focus() else (Color("c88464") if _selected else border)
+	draw_rect(face, frame_color, false, 1.0)
+	var icon_ink := DEPLOYED_ICON if _deployed else RESERVE_ICON
+	_draw_diamond(self, Vector2(12.0, upper), 2.8, icon_ink, _deployed)
+	_draw_role(self, Vector2(26.0, upper), _unit_id, _large, icon_ink)
+	# Status badge capsule (top right)
+	var pill_box := StyleBoxFlat.new()
+	pill_box.set_corner_radius_all(4)
+	if _injured:
+		pill_box.bg_color = INJURED_PILL_BG
+		pill_box.border_color = INJURED_PILL_BORDER
+		pill_box.set_border_width_all(1)
+	elif _deployed:
+		pill_box.bg_color = DEPLOYED_PILL_BG
+		pill_box.border_color = Color("e3bf82")
+		pill_box.set_border_width_all(1)
+	else:
+		pill_box.bg_color = RESERVE_PILL_BG
+		pill_box.border_color = RESERVE_PILL_BORDER
+		pill_box.set_border_width_all(1)
+	draw_style_box(pill_box, _pill_rect)
 	var bar_height := 7.0 if _large else 6.0
 	var track := Rect2(_bar_left, size.y - 14.5 - bar_height * 0.5, _bar_width, bar_height)
-	draw_rect(track, Color("160f0c"))
-	draw_rect(track, Color("655644"), false, 1.0)
+	draw_rect(track, Color("17100c") if _deployed else Color("120e0b"))
+	draw_rect(track, Color("725f49") if _deployed else Color("3b322a"), false, 1.0)
 	if _health > 0.0:
 		var fill := track.grow(-1.0)
 		fill.size.x = maxf(fill.size.x * _health, 1.0)
-		draw_rect(fill, MOSS)
+		draw_rect(fill, DEPLOYED_HP if _deployed else RESERVE_HP)
 
 
 static func selected_identity(member: Dictionary, member_name: String, large: bool, serif: Font) -> Control:

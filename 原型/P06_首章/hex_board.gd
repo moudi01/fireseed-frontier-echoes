@@ -11,6 +11,9 @@ signal route_site_selected(id: String)
 signal explore_walk_requested(cell: Vector2i)
 signal explore_interact_requested(site_id: String)
 signal explore_arrived
+signal explore_pipeline_ready
+
+const ExplorePresentation = preload("res://explore_presentation.gd")
 signal terminal_finished
 signal overlook_requested()
 
@@ -153,6 +156,7 @@ var _paused := false
 const NO_CELL := Vector2i(999, 999)
 const EXPLORE_RADIUS := 32
 const EXPLORE_SURFACE := preload("res://explore_terrain.gdshader")
+const EXPLORE_ATMOSPHERE := preload("res://explore_atmosphere.gdshader")
 const EXPLORE_PAINT := "res://assets/gray_oak/approach_ink_field.png"
 const EXPLORE_LANDMARKS := {
 	"I": "SM_RG01_PatrolStone.glb", "A": "SM_Fence_TiltedEnd.glb",
@@ -193,6 +197,11 @@ var _explore_fog: Array[Vector2] = []
 var _explore_trees: Array[Dictionary] = []
 var _explore_next_axis := Vector2.ZERO
 var _lantern_brush: GradientTexture2D
+var _explore_atmo_rect: ColorRect
+var _explore_atmo_mat: ShaderMaterial
+var _explore_clock := 0.0
+var _explore_dust: Array[Dictionary] = []
+var _explore_dust_origin := Vector2.INF
 
 var _route_input := false
 var _route_hover := ""
@@ -251,13 +260,28 @@ const GRAY_OAK_CANOPIES := [
 		Vector2(0.62, 0.71), Vector2(0.69, 0.59), Vector2(0.77, 0.52), Vector2(0.86, 0.54),
 		Vector2(0.93, 0.45), Vector2(1, 0.52)],
 ]
-const EXPLORE_TREE_PROFILES := [Vector2(1.23, 0.83), Vector2(0.97, 1.03), Vector2(0.75, 1.34)]
+const EXPLORE_TREE_PROFILES := [Vector2(1.26, 0.80), Vector2(0.98, 1.06), Vector2(0.78, 1.36)]
 const GRAY_OAK_SILHOUETTE := [
 	Vector2(-0.13, 0), Vector2(-0.16, -0.32), Vector2(-0.31, -0.47), Vector2(-0.57, -0.51),
 	Vector2(-0.73, -0.66), Vector2(-0.62, -0.82), Vector2(-0.45, -0.83), Vector2(-0.34, -0.95),
 	Vector2(-0.13, -0.92), Vector2(0.08, -1.0), Vector2(0.28, -0.89), Vector2(0.49, -0.87),
 	Vector2(0.69, -0.72), Vector2(0.65, -0.56), Vector2(0.41, -0.49), Vector2(0.22, -0.50),
 	Vector2(0.07, -0.33), Vector2(0.12, 0),
+]
+const EXPLORE_TREE_SILHOUETTES := [
+	GRAY_OAK_SILHOUETTE,
+	[
+		Vector2(-0.10, 0), Vector2(-0.13, -0.28), Vector2(-0.42, -0.38), Vector2(-0.52, -0.56),
+		Vector2(-0.38, -0.68), Vector2(-0.44, -0.82), Vector2(-0.22, -0.94), Vector2(0.02, -1.05),
+		Vector2(0.24, -0.91), Vector2(0.42, -0.78), Vector2(0.35, -0.64), Vector2(0.50, -0.51),
+		Vector2(0.36, -0.35), Vector2(0.11, -0.26), Vector2(0.10, 0),
+	],
+	[
+		Vector2(-0.15, 0), Vector2(-0.19, -0.30), Vector2(-0.55, -0.39), Vector2(-0.82, -0.55),
+		Vector2(-0.76, -0.74), Vector2(-0.48, -0.86), Vector2(-0.18, -0.88), Vector2(0.12, -0.93),
+		Vector2(0.46, -0.84), Vector2(0.78, -0.69), Vector2(0.80, -0.51), Vector2(0.51, -0.38),
+		Vector2(0.18, -0.31), Vector2(0.14, 0),
+	],
 ]
 
 
@@ -304,6 +328,7 @@ func _ready() -> void:
 	stage.geometry_ready.connect(_queue_geometry_refresh)
 	stage.explore_pose.connect(_update_explore_camera)
 	stage.explore_arrived.connect(func() -> void: explore_arrived.emit())
+	stage.explore_pipeline_ready.connect(func() -> void: explore_pipeline_ready.emit())
 	_soil_brush = _explore_radial(Color.WHITE, Color("ffffff00"), true)
 	_foot_brush = _explore_radial(Color("17150ed4"), Color("17150e00"))
 	_forest_brush = _explore_radial(Color("14251cd6"), Color("14251c00"))
@@ -312,6 +337,15 @@ func _ready() -> void:
 	_unit_labels = Node2D.new()
 	_unit_labels.name = "UnitLabels"
 	add_child(_unit_labels)
+	_explore_atmo_rect = ColorRect.new()
+	_explore_atmo_rect.name = "ExploreAtmosphere"
+	_explore_atmo_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_explore_atmo_mat = ShaderMaterial.new()
+	_explore_atmo_mat.shader = EXPLORE_ATMOSPHERE
+	_explore_atmo_rect.material = _explore_atmo_mat
+	add_child(_explore_atmo_rect)
+	_explore_atmo_rect.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_explore_atmo_rect.hide()
 	_overlay = Control.new()
 	_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_overlay)
@@ -428,6 +462,10 @@ func _refresh() -> void:
 		_explore_trees.clear()
 		_explore_next_axis = Vector2.ZERO
 		_explore_marks.clear()
+		_explore_dust.clear()
+		_explore_dust_origin = Vector2.INF
+		if is_instance_valid(_explore_atmo_rect):
+			_explore_atmo_rect.hide()
 		_terrain.material = null
 		_clear_explore_hover()
 		_layout_size = Vector2(-1, -1)
@@ -624,8 +662,12 @@ func _refresh_explore(field: Dictionary) -> void:
 			_explore_surface.shader = EXPLORE_SURFACE
 			_explore_surface.set_shader_parameter("field_paint", _load_site_art(EXPLORE_PAINT))
 		_terrain.material = _explore_surface
+		if is_instance_valid(_explore_atmo_rect):
+			_explore_atmo_rect.show()
 		_camera_world_pos = here
 		_explore_lead = here
+		_explore_dust.clear()
+		_explore_dust_origin = here
 	_explore_steps = next_steps
 	var rows: Array = field.get("cells", [])
 	if arrival or rows != _explore_rows:
@@ -654,20 +696,65 @@ func _refresh_explore(field: Dictionary) -> void:
 
 
 func _update_explore_camera(leader: Vector2) -> void:
+	var previous := _explore_lead
 	_explore_lead = leader
-	if _motion_reduced or not stage.explore_walking():
+	if not _motion_reduced and stage.explore_walking():
+		if not _explore_dust_origin.is_finite():
+			_explore_dust_origin = leader
+		elif leader.distance_to(_explore_dust_origin) >= 0.72:
+			var step_dir := (leader - previous).normalized() if leader.distance_to(previous) > 0.001 else Vector2.RIGHT
+			_spawn_explore_dust(leader, step_dir)
+			_explore_dust_origin = leader
+	else:
+		_explore_dust_origin = leader
+	if _motion_reduced or not stage.explore_in_stride():
 		_camera_world_pos = leader
 	_refresh_explore_projection()
+
+
+func _spawn_explore_dust(world_foot: Vector2, step_dir: Vector2) -> void:
+	var side := step_dir.orthogonal()
+	for i in 3:
+		var h := _explore_noise(world_foot * 11.3 + Vector2(float(i) * 5.7, _explore_clock * 3.1))
+		var spread := (float(i) - 1.0) * 0.14 + (h - 0.5) * 0.08
+		_explore_dust.append({
+			"world": world_foot - step_dir * 0.10 + side * spread,
+			"vel": (-step_dir * (0.28 + h * 0.25) + side * spread * 1.4 + Vector2(0.0, -0.35)),
+			"age": 0.0,
+			"life": 0.30 + h * 0.14,
+			"size": 0.085 + h * 0.065,
+		})
+	if _explore_dust.size() > 24:
+		_explore_dust = _explore_dust.slice(_explore_dust.size() - 24)
 
 
 func _process(delta: float) -> void:
 	if not _explore_walk_mode or _paused or stage.window_hidden:
 		return
+	var redraw_path := false
+	if not _motion_reduced:
+		_explore_clock = fmod(_explore_clock + delta, 3600.0)
+		if _explore_atmo_mat != null:
+			_explore_atmo_mat.set_shader_parameter("clock", _explore_clock)
+			_explore_atmo_mat.set_shader_parameter("reduced_motion", 0.0)
+	elif _explore_atmo_mat != null:
+		_explore_atmo_mat.set_shader_parameter("reduced_motion", 1.0)
+	if not _explore_dust.is_empty():
+		var alive: Array[Dictionary] = []
+		for puff: Dictionary in _explore_dust:
+			puff.age = float(puff.age) + delta
+			if float(puff.age) < float(puff.life):
+				puff.world = Vector2(puff.world) + Vector2(puff.vel) * delta
+				alive.append(puff)
+		_explore_dust = alive
+		redraw_path = true
 	if not _camera_world_pos.is_equal_approx(_explore_lead):
 		_camera_world_pos = _camera_world_pos.lerp(_explore_lead, 1.0 - exp(-delta * 16.0))
 		if _camera_world_pos.distance_squared_to(_explore_lead) < 0.00001:
 			_camera_world_pos = _explore_lead
 		_refresh_explore_projection()
+	elif redraw_path:
+		queue_redraw()
 	if _explore_accept_input and _explore_pointer_inside and not stage.explore_walking():
 		_update_explore_hover(_explore_pointer)
 
@@ -675,10 +762,16 @@ func _process(delta: float) -> void:
 func _refresh_explore_projection() -> void:
 	_center = _explore_origin - _camera_world_pos * _scale
 	stage.set_explore_camera(_camera_world_pos, _scale)
+	var party_px := _explore_lead * _scale + _center
 	if _explore_surface != null:
 		_explore_surface.set_shader_parameter("ground_origin", _center)
 		_explore_surface.set_shader_parameter("field_size", size.max(Vector2.ONE))
-		_explore_surface.set_shader_parameter("party_screen", _explore_origin)
+		_explore_surface.set_shader_parameter("party_screen", party_px)
+	if _explore_atmo_mat != null:
+		_explore_atmo_mat.set_shader_parameter("field_size", size.max(Vector2.ONE))
+		_explore_atmo_mat.set_shader_parameter("party_screen", party_px)
+		_explore_atmo_mat.set_shader_parameter("world_offset", _center)
+		_explore_atmo_mat.set_shader_parameter("reduced_motion", 1.0 if _motion_reduced else 0.0)
 	_terrain.queue_redraw()
 	queue_redraw()
 	_overlay.queue_redraw()
@@ -811,19 +904,33 @@ func _explore_stain(canvas: CanvasItem, brush: Texture2D, at: Vector2, radii: Ve
 
 func _draw_explore_shoulder(at: Vector2, noise: float) -> void:
 	var px := _scale
-	_explore_stain(_terrain, _soil_brush, at, Vector2(0.73, 0.46) * px,
-		Color("3e4f37c8").lerp(Color("666044ca"), noise))
-	for index in 4:
-		var p := at + Vector2((fposmod(noise * 3.17 + index * 0.619, 1.0) - 0.5) * 0.93,
-			(fposmod(noise * 8.1 + index * 0.412, 1.0) - 0.42) * 0.34) * px
-		var lift := (0.06 + 0.14 * fposmod(noise + index * 0.37, 1.0)) * px
-		_terrain.draw_line(p, p + Vector2(-lift * 0.47, -lift), Color("9b916071"), 1.1, true)
-		if index % 2 == 0:
-			_explore_stain(_terrain, _soil_brush, p, Vector2(0.12, 0.051) * px, Color("afa27b80"))
-	if noise > 0.53:
-		var twig := PackedVector2Array([at + Vector2(-0.28, 0.09) * px, at + Vector2(0.09, -0.04) * px,
-			at + Vector2(0.28, -0.08) * px])
-		_terrain.draw_polyline(twig, Color("483b2b96"), 1.6, true)
+	var jitter := Vector2((fposmod(noise * 7.13, 1.0) - 0.5) * 0.34, (fposmod(noise * 13.37, 1.0) - 0.5) * 0.22) * px
+	var base := at + jitter
+	_explore_stain(_terrain, _soil_brush, base, Vector2(0.68 + noise * 0.28, 0.42 + noise * 0.18) * px,
+		Color("344631c0").lerp(Color("5d573ec4"), noise))
+	if noise < 0.34:
+		# Scattered mossy pebble straddling road edge
+		var r := lerpf(0.10, 0.19, noise * 2.8) * px
+		var stone := PackedVector2Array([
+			base + Vector2(-r, r * 0.2), base + Vector2(-r * 0.4, -r * 0.65),
+			base + Vector2(r * 0.55, -r * 0.55), base + Vector2(r * 0.95, r * 0.15),
+			base + Vector2(r * 0.2, r * 0.48),
+		])
+		_terrain.draw_colored_polygon(stone, Color("575948aa"))
+		_terrain.draw_polyline(PackedVector2Array([stone[0], stone[1], stone[2]]), Color("8c8c6c78"), 1.0, true)
+	elif noise < 0.66:
+		# Low dark shrub tuft
+		var sr := lerpf(0.16, 0.28, (noise - 0.34) * 3.0) * px
+		_explore_stain(_terrain, _soil_brush, base + Vector2(0.0, -sr * 0.15), Vector2(sr * 1.35, sr * 0.72), Color("2b3d2bc6"))
+		_explore_stain(_terrain, _soil_brush, base + Vector2(-sr * 0.3, -sr * 0.32), Vector2(sr * 0.72, sr * 0.45), Color("4f5d3e8f"))
+	else:
+		# Irregular grass blades
+		for index in 2:
+			var p := base + Vector2((fposmod(noise * 5.17 + index * 0.619, 1.0) - 0.5) * 0.52,
+				(fposmod(noise * 9.1 + index * 0.412, 1.0) - 0.45) * 0.24) * px
+			var lift := (0.07 + 0.11 * fposmod(noise + index * 0.43, 1.0)) * px
+			var lean_x := lerpf(-0.55, 0.55, fposmod(noise * 11.7 + index * 0.5, 1.0))
+			_terrain.draw_line(p, p + Vector2(lift * lean_x, -lift), Color("8f895978"), 1.1, true)
 
 
 func _explore_ground_marks(row: Dictionary, at: Vector2, cell: Vector2i) -> void:
@@ -888,27 +995,30 @@ func _draw_explore_canopies(canvas: CanvasItem, foreground: bool) -> void:
 		var width := profile.y
 		var canopy := Rect2(at - Vector2(0.71 * width, 1.04) * height,
 			Vector2(1.42 * width, 1.10) * height)
-		var fade := 0.45 if foreground and canopy.intersects(body) else 1.0
+		var fade := 0.22 if foreground and canopy.intersects(body) else 1.0
 		_draw_forest_silhouette(canvas, at, height, width, noise, fade)
 
 
 func _draw_forest_silhouette(canvas: CanvasItem, at: Vector2, height: float, width: float,
 		noise: float, alpha: float) -> void:
 	var lean := Vector2((noise - 0.52) * -0.27, 0.0) * height
-	_explore_stain(canvas, _forest_brush, at, Vector2(0.72 * width, 0.29) * height, Color(1, 1, 1, alpha))
+	var trunk_alpha := alpha * 0.35 if alpha < 0.99 else alpha
+	_explore_stain(canvas, _forest_brush, at, Vector2(0.72 * width, 0.29) * height, Color(1, 1, 1, trunk_alpha))
 	var trunk := PackedVector2Array([at + Vector2(-7, 3), at + Vector2(-3, -20),
 		at + Vector2(-0.04, -0.77) * height + lean, at + Vector2(0.03, -0.78) * height + lean,
 		at + Vector2(6, -16), at + Vector2(17, 5)])
-	canvas.draw_colored_polygon(trunk, Color(Color("3b382a"), alpha))
-	canvas.draw_line(at + Vector2(-2, 3), at + Vector2(-0.02, -0.67) * height + lean,
-		Color(Color("85704a"), alpha * 0.52), 2.0, true)
+	canvas.draw_colored_polygon(trunk, Color(Color("3b382a"), trunk_alpha))
+	if alpha >= 0.99:
+		canvas.draw_line(at + Vector2(-2, 3), at + Vector2(-0.02, -0.67) * height + lean,
+			Color(Color("85704a"), 0.52), 2.0, true)
+	var silhouette: Array = EXPLORE_TREE_SILHOUETTES[int(fposmod(noise * 9.3, 1.0) * EXPLORE_TREE_SILHOUETTES.size())]
 	# Three overlapping paint layers preserve the requested opacity for the whole crown.
 	var crown_alpha := 1.0 - pow(1.0 - alpha, 1.0 / 3.0)
 	for layer in 3:
 		var crown := PackedVector2Array()
 		var spread := 0.77 - layer * 0.135
 		var lift := Vector2(0.08 * (layer - 1) + noise * 0.12, -0.14 - 0.062 * layer) * height
-		for vertex: Vector2 in GRAY_OAK_SILHOUETTE:
+		for vertex: Vector2 in silhouette:
 			crown.append(at + Vector2(vertex.x * spread * width, vertex.y * spread) * height + lift + lean)
 		var tint := Color("26362c").lerp(Color("696b46"), (0.07 + noise * 0.16) + layer * 0.13)
 		canvas.draw_colored_polygon(crown, Color(tint, crown_alpha))
@@ -924,9 +1034,15 @@ func _draw_explore_path() -> void:
 	draw_circle(Vector2.ZERO, _scale * 0.35, Color("f4ce883c"), false, 3.0, true)
 	draw_circle(Vector2.ZERO, _scale * 0.35, Color("f4d395a6"), false, 1.2, true)
 	draw_set_transform(Vector2.ZERO)
+	for puff: Dictionary in _explore_dust:
+		var t := clampf(float(puff.age) / maxf(0.01, float(puff.life)), 0.0, 1.0)
+		var pos: Vector2 = Vector2(puff.world) * _scale + _center
+		var rad := float(puff.size) * _scale * (1.0 + t * 0.9)
+		var dust_alpha := (1.0 - t) * (1.0 - t) * 0.52
+		draw_circle(pos, rad, Color(0.86, 0.73, 0.54, dust_alpha), true, -1.0, true)
 	if not stage.actors.has(ShieldStage.COMMANDER_EXPLORE_ID):
 		draw_circle(foot - Vector2(0, _scale * 0.19), _scale * 0.15, Color("ddc18c"), true, -1, true)
-	if _explore_trail.size() < 2:
+	if stage.explore_walking() or _explore_trail.size() < 2:
 		return
 	for index in range(1, _explore_trail.size()):
 		var start := _explore_point(_explore_trail[index - 1])
@@ -946,26 +1062,49 @@ func _draw_explore_landmarks() -> void:
 		return
 	var ui := font if font != null else get_theme_default_font()
 	var px := 19 if impact_font_size > 15 else 16
+	var route: Dictionary = slice.get("route", {})
 	for entry: Dictionary in map_data.get("objects", []):
 		var here := _point(entry.position)
 		var distance := _explore_distance(cell_index(map_data.position), cell_index(entry.position))
 		if not Rect2(Vector2.ZERO, size).grow(48.0).has_point(here):
 			continue
 		var can_use := _explore_targetable(entry)
-		var title: String = slice.get("route", {}).get("site_names", {}).get(entry.id, entry.get("name", entry.id))
+		var site_type := ExplorePresentation.resolve_site_type(entry, route)
+		var state_info := ExplorePresentation.resolve_site_state(entry, route)
+		var state := str(state_info.get("state", "pending"))
+		var tag := str(state_info.get("tag", ""))
+		var highlight := bool(state_info.get("highlight", false))
+		var title: String = route.get("site_names", {}).get(entry.id, entry.get("name", entry.id))
 		if can_use:
-			title = "[E] 入口 · 返城" if entry.id == "I" else "[E] 交互 · " + title
+			if entry.id == "I":
+				title = "[E] 入口 · 返城"
+			elif state == "done":
+				title = "[E] 查看 · " + title
+			else:
+				title = "[E] 交互 · " + title
 		else:
 			title += " · %d 格" % distance
-		var warm := Color("ffdda6") if can_use else Color("c2b49a")
-		var mark_size := Vector2(ui.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x + 22.0, 30.0)
+		if state == "done" and not tag.is_empty():
+			title += " (%s)" % tag
+		elif state == "partial" and not tag.is_empty():
+			title += " · %s" % tag
+		var warm := Color("ffdda6") if can_use else (
+			Color("a3c4bc") if state == "done" else Color("c2b49a"))
+		var icon_pad := 20.0
+		var mark_size := Vector2(ui.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x + 22.0 + icon_pad, 32.0 if px > 16 else 30.0)
 		var height := 1.77 if here.distance_to(_explore_lead * _scale + _center) < _scale * 1.70 else 1.05
 		var mark := Rect2((here - Vector2(mark_size.x * 0.5, _scale * height + mark_size.y)).round(), mark_size)
-		_overlay.draw_rect(mark, Color("261b12f5") if _explore_hover_site == entry.id else Color("18130edc"))
-		_overlay.draw_rect(mark, Color("bc8d57") if can_use else Color("695847"), false, 1.0)
+		var bg := Color("261b12f5") if _explore_hover_site == entry.id else (
+			Color("15120ed9") if state == "done" else Color("18130ee3"))
+		var border := Color("bc8d57") if can_use else (
+			Color("526d68") if state == "done" else Color("695847"))
+		_overlay.draw_rect(mark, bg)
+		_overlay.draw_rect(mark, border, false, 1.0)
 		_overlay.draw_line(Vector2(mark.get_center().x, mark.end.y), here - Vector2(0, 9), Color(warm, 0.36), 1.0, true)
 		_overlay.draw_circle(here, 4.0, warm, false, 1.3, true)
-		_overlay.draw_string(ui, mark.position + Vector2(11, 4 + ui.get_ascent(px)).round(),
+		ExplorePresentation.draw_site_icon(_overlay, Vector2(mark.position.x + 15.0, mark.get_center().y),
+			6.0, site_type, state, highlight)
+		_overlay.draw_string(ui, mark.position + Vector2(11.0 + icon_pad, (mark_size.y - ui.get_height(px)) * 0.5 + ui.get_ascent(px)).round(),
 			title, HORIZONTAL_ALIGNMENT_LEFT, -1, px, warm)
 		if can_use:
 			_explore_marks[entry.id] = [mark, Rect2(here - Vector2(18, 35), Vector2(36, 43))]
@@ -1004,7 +1143,10 @@ func _explore_gui_input(event: InputEvent) -> void:
 			if not _explore_hover_site.is_empty():
 				explore_interact_requested.emit(_explore_hover_site)
 			elif _explore_trail.size() > 1:
-				explore_walk_requested.emit(_explore_trail[-1])
+				var goal := _explore_trail[-1]
+				_explore_trail.clear()
+				queue_redraw()
+				explore_walk_requested.emit(goal)
 		accept_event()
 
 
@@ -1046,9 +1188,37 @@ func _explore_cell_at(point: Vector2) -> Vector2i:
 	var q := ground.x / 1.73205 - r * 0.5
 	var candidate := Vector2i(roundi(q), roundi(r))
 	for cell: Vector2i in [candidate] + HEX_NEIGHBORS.map(func(offset: Vector2i) -> Vector2i: return candidate + offset):
-		if _explore_cells.has(cell) and Geometry2D.is_point_in_polygon(point, _hex(_explore_point(cell), _scale * 1.006)):
+		if _explore_cells.has(cell) and _explore_cells[cell].get("walkable", false) \
+				and Geometry2D.is_point_in_polygon(point, _hex(_explore_point(cell), _scale * 1.006)):
 			return cell
-	return NO_CELL
+	# Clicking into fog or roadside trees clamps to the furthest discovered walkable cell in that direction.
+	var origin_px := _explore_lead * _scale + _center
+	var to_click := point - origin_px
+	var click_dist := to_click.length()
+	if click_dist < _scale * 0.7:
+		return NO_CELL
+	var dir := to_click / click_dist
+	var best := NO_CELL
+	var best_score := -INF
+	for cell: Vector2i in _explore_cells:
+		var row: Dictionary = _explore_cells[cell]
+		if not row.get("walkable", false):
+			continue
+		var delta := _explore_point(cell) - origin_px
+		var dist := delta.length()
+		if dist < _scale * 0.5 or dist > click_dist + _scale * 1.5:
+			continue
+		var align := delta.dot(dir) / dist
+		if align < 0.86:
+			continue
+		var perp := absf(delta.cross(dir))
+		if perp > _scale * 2.2:
+			continue
+		var score := dist * align - perp * 0.8
+		if score > best_score:
+			best_score = score
+			best = cell
+	return best
 
 
 func _explore_point(cell: Vector2i) -> Vector2:
@@ -1065,7 +1235,51 @@ func set_explore_step_axis(axis: Vector2) -> void:
 
 
 func explore_step(direction: Vector2, anchor_x := NAN) -> Vector2i:
-	var here := cell_index(map_data.position)
+	return _explore_step_from(cell_index(map_data.position), direction, anchor_x)
+
+
+func explore_lookahead(direction: Vector2, anchor_x := NAN, max_steps := 4) -> Vector2i:
+	var origin := cell_index(map_data.position)
+	if max_steps <= 1:
+		return _explore_step_from(origin, direction, anchor_x)
+	var stop_anchors: Array[Vector2i] = []
+	for entry: Dictionary in map_data.get("objects", []):
+		if not entry.get("visible", false) or not entry.has("position"):
+			continue
+		var anchor_pos := cell_index(entry.position)
+		if _explore_distance(origin, anchor_pos) > 2:
+			stop_anchors.append(anchor_pos)
+	var current := origin
+	var visited := {origin: true}
+	var steps_taken := 0
+	for step_index in range(1, max_steps + 1):
+		var next := _explore_step_from(current, direction, anchor_x)
+		if next == NO_CELL or visited.has(next):
+			break
+		var next_row: Dictionary = _explore_cells.get(next, {})
+		if step_index > 1 and not next_row.get("visible", false):
+			break
+		var step_vec := _grid(next.x - current.x, next.y - current.y).normalized()
+		if step_index > 1 and step_vec.dot(direction) < 0.55:
+			break
+		visited[next] = true
+		current = next
+		steps_taken = step_index
+		var near_anchor := false
+		for anchor_pos: Vector2i in stop_anchors:
+			if _explore_distance(current, anchor_pos) <= 2:
+				near_anchor = true
+				break
+		if near_anchor:
+			break
+	if steps_taken == 0:
+		return NO_CELL
+	if steps_taken > 1 and explore_path_to(current).size() != steps_taken + 1:
+		return _explore_step_from(origin, direction, anchor_x)
+	return current
+
+
+func _explore_step_from(here: Vector2i, direction: Vector2, anchor_x := NAN) -> Vector2i:
 	var best := NO_CELL
 	var best_alignment := -1.0
 	var best_error := INF
@@ -2101,7 +2315,9 @@ func _sync_unit_markers() -> void:
 		var appearance := {"modelled": modelled, "loading": loading_model, "down": down, "enemy": enemy, "sideways": _sideways,
 			"focused": id == focus, "barrier": not down and int(actor.get("private_shield", actor.get("boss_barrier", 0))) > 0,
 			"shared_shield": not down and actor.has("shared_protection"), "radius": radius}
-		var badge: String = "" if _show_deployment and enemy else actor.get("badge", str(int(entry.index) + 1))
+		var badge: String = "" if _show_deployment and enemy else str(actor.get("badge", ""))
+		if badge.is_empty() and not enemy:
+			badge = _ally_badge(actor, int(entry.index) + 1)
 		if actor.has("concealment"):
 			badge += " 雾"
 		if actor.has("pin_until"):
@@ -2127,6 +2343,24 @@ func _sync_unit_markers() -> void:
 			_unit_labels.remove_child(label)
 			label.queue_free()
 			_unit_markers.erase(id)
+
+
+const ALLY_BADGE_SHORT := {"S01": "盾", "S02": "战", "S03": "弓", "M01": "枪", "M02": "药", "M03": "弩", "M04": "雾"}
+
+
+static func _ally_badge(actor: Dictionary, fallback_index: int) -> String:
+	var kind := str(actor.get("unit_id", actor.get("kind", "")))
+	var id := str(actor.get("instance_id", actor.get("id", "")))
+	var suffix := id.get_slice("-", id.get_slice_count("-") - 1) if id.contains("-") else ""
+	if ALLY_BADGE_SHORT.has(kind):
+		return ALLY_BADGE_SHORT[kind] + suffix
+	var label := str(actor.get("display_name", actor.get("name", ""))).strip_edges()
+	if not label.is_empty():
+		var parts := label.split(" ", false)
+		if parts.size() >= 2 and parts[-1].length() <= 2:
+			return parts[0].left(1) + parts[-1]
+		return label.left(2)
+	return str(fallback_index)
 
 
 static func _enemy_base(point: Vector2, radius: float) -> PackedVector2Array:
@@ -2218,6 +2452,8 @@ func _draw_unit_label(id: String) -> void:
 	if font != null and not style.badge.is_empty():
 		var token: String = style.badge
 		var px: int = style.badge_font_size
+		if not _badge_widths.has(px):
+			_badge_widths[px] = {}
 		var widths: Dictionary = _badge_widths[px]
 		if not widths.has(token):
 			widths[token] = font.get_string_size(token, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x
@@ -2225,7 +2461,7 @@ func _draw_unit_label(id: String) -> void:
 		var baseline := Vector2(-width * 0.5, 5)
 		var color := Color("21190f")
 		if style.modelled:
-			var plate := Rect2(baseline.x - 3.0, foot_gap, width + 6.0, px + 3.0)
+			var plate := Rect2(baseline.x - 4.0, foot_gap, ceilf(width) + 8.0, px + 4.0)
 			marker.label_box = plate
 			extent = plate
 			if down:

@@ -111,8 +111,36 @@ var _explore_aspect: Window.ContentScaleAspect
 var _explore_event: TownEventDialogue
 var _explore_event_scene: Dictionary = {}
 var _explore_event_request: Dictionary = {}
+var _explore_narrative_request: Dictionary = {}
 var _explore_seen_narrative := {}
+var _explore_postbattle_handoff_pending := ""
+var _explore_postbattle_handoff_done := {}
+var _last_rendered_phase := ""
 var _explore_event_at := ""
+var _explore_auto_narrative_enabled := true
+var _explore_guide_enabled := true
+var _explore_guide_skipped := false
+var _explore_guide_map_done := false
+var _explore_guide_interacted := false
+var _explore_guide_contact_step := 0
+var _explore_guide_battle_done := false
+var _explore_guide_plan_dismissed := false
+var _explore_guide_overlook_dismissed := false
+var _explore_guide_active_step := ""
+var _explore_spotlight: TownSpotlight
+var _battle_guide_layer: CanvasLayer
+var _battle_guide_card: Panel
+var _battle_guide_speaker: Label
+var _battle_guide_body: Label
+var _battle_guide_ack: Button
+var _battle_guide_skip: Button
+var _contact_party_panel: Control
+var _contact_fight_button: Button
+var _explore_hold_chain := false
+var _explore_hold_started_ms := 0
+var _explore_last_walkto := false
+var _explore_rendered_site := ""
+var _explore_rendered_region := ""
 var _town_ui: TownPresentation
 var _town_event: TownEventDialogue
 var _town_event_quest := ""
@@ -384,6 +412,8 @@ func _ready() -> void:
 		_start_opening_intro()
 	client.boot(bundle, data_dir, case_name, slot_mode)
 	if not smoke_mode.is_empty():
+		_explore_auto_narrative_enabled = false
+		_explore_guide_enabled = false
 		var test_script: Script = load("res://smoke.gd")
 		if test_script == null or not test_script.can_instantiate():
 			get_tree().quit(2)
@@ -565,6 +595,7 @@ func _build() -> void:
 	board.explore_walk_requested.connect(_request_explore_walk)
 	board.explore_interact_requested.connect(_request_explore_interaction)
 	board.explore_arrived.connect(_on_explore_arrived)
+	board.explore_pipeline_ready.connect(_on_explore_pipeline_ready)
 	board.terminal_finished.connect(_resume_after_terminal, CONNECT_DEFERRED)
 	board.overlook_requested.connect(func() -> void: _activate_board_action("overlook-inspect"))
 	board.town_shortcut_selected.connect(_activate_town_shortcut)
@@ -1105,6 +1136,9 @@ func _notice(message: String, command := "", args: Array = []) -> void:
 	elif not command.is_empty() and command not in ["step", "walkto", "move", "interact", "memory", "remember", "dialogue"]:
 		_input_receipt_cue = "confirm"
 	_navigation_committed = command in ["move", "walkto", "interact"]
+	if command == "fight":
+		_explore_guide_contact_step = 2
+	_explore_last_walkto = command == "walkto"
 	if not initial_snapshot and command in ["memory", "remember"] and args.size() == 2 \
 			and args[0] in ["evidence", "retain"]:
 		_committed_memory_window = args[1]
@@ -1215,12 +1249,15 @@ func _busy(value: bool) -> void:
 	else:
 		_finish_town_event_request()
 		_finish_explore_event_request()
+		_finish_explore_narrative_request()
 		if _explore_walk_mode:
 			_finish_explore_request()
 			if _explore_contact_wait:
+				_explore_last_walkto = false
 				return
 		_render()
 		if _explore_walk_mode:
+			_explore_last_walkto = false
 			_drive_explore_walk.call_deferred()
 		board.finish_field_art_prefetch()
 
@@ -1401,23 +1438,31 @@ func _select_slot(name: String) -> void:
 
 func _slot_actions() -> void:
 	_label(actions, "选择存档", GOLD, 24)
-	_button("返回主菜单", "slot-back", _close_slots)
 	if _slot_rows.is_empty():
 		_label(actions, ChapterCopy.text("UI.S01.EMPTY.SAVE_SLOT"), MUTED, 16)
+		_button("返回主菜单", "slot-back", _close_slots)
 		return
 	for row: Dictionary in _slot_rows:
+		var title := str(row.get("title", row.name))
 		var mark := " · 已选" if row.name == _selected_slot else ""
-		_button(row.name + mark, "slot-" + row.name, _select_slot.bind(row.name))
+		var entry := _button(title + mark, "slot-" + row.name, _select_slot.bind(row.name))
+		entry.tooltip_text = row.name
 		if row.name == _selected_slot:
-			var status := "有主档和备份" if row.primary and row.backup else ("有主档" if row.primary else (
-				"主档缺失，仍有备份" if row.backup else "主档缺失，可查看存档目录"))
-			_label(actions, ChapterCopy.text("UI.S01.HUD.SAVE_SLOT_META", [row.name, status]), MUTED, 16)
+			var status := "主档与备份正常" if row.primary and row.backup else ("主档正常" if row.primary else (
+				"主档缺失，可从备份恢复" if row.backup else "主档缺失，可查看存档目录"))
+			var detail := str(row.get("detail", ""))
+			var meta_parts: PackedStringArray = []
+			if not detail.is_empty():
+				meta_parts.append(detail)
+			meta_parts.append(status)
+			_label(actions, " · ".join(meta_parts), MUTED, 15)
 			var incompatible: bool = row.name == _incompatible_slot
 			var variant := "incompatible" if incompatible else ""
 			_button(ChapterCopy.text("UI.S01.BTN.CONTINUE", [], variant), "open-slot",
 				_switch_player_scene.bind("existing", row.name), not incompatible)
 			if incompatible:
 				_button(ChapterCopy.text("UI.S01.BTN.NEW_GAME"), "new-cycle", _start_new_cycle)
+	_button("返回主菜单", "slot-back", _close_slots)
 
 
 func _start_new_cycle() -> void:
@@ -1451,6 +1496,9 @@ func _refresh_action_scroll_bounds() -> void:
 func _render() -> void:
 	if _explore_contact_wait and not client.blocked:
 		return
+	if not _main_menu and _can_fast_render_explore_walk():
+		_render_explore_walk_fast()
+		return
 	if _main_menu:
 		_render_player_menu()
 		return
@@ -1468,6 +1516,10 @@ func _render() -> void:
 	var started := Time.get_ticks_usec() if profile_panels else 0
 	var previous_actions := actions
 	var phase: String = view.get("phase", "")
+	if _last_rendered_phase == "BATTLE" and phase == "EXPLORE" and _has_pending_postbattle_reward():
+		_explore_postbattle_handoff_pending = _explore_location_key()
+	if not phase.is_empty():
+		_last_rendered_phase = phase
 	var snapshot: Variant = view.get("battle_view")
 	var show_confirmation: bool = not client.blocked and not settings_open and not confirmation.is_empty()
 	var reading_first_expedition: bool = _first_expedition_open and not client.blocked and not settings_open \
@@ -1685,7 +1737,7 @@ func _render() -> void:
 		and (chapter_history_open or remembrance_history_open or books_open))
 	notice.visible = not reading_records and not client.save_version_incompatible \
 		and (not field or not notice.text.is_empty())
-	_subtitle_row.visible = not finishing and not reading_records and (subtitles.visible or _receipt_plate.visible or dialogue_next.visible)
+	_subtitle_row.visible = not _explore_full_bleed and not finishing and not reading_records and (subtitles.visible or _receipt_plate.visible or dialogue_next.visible)
 	_render_town_shortcuts()
 	var guided := false
 	if _town_full_bleed:
@@ -1693,6 +1745,9 @@ func _render() -> void:
 		_present_town(guided)
 	if _explore_full_bleed:
 		_present_explore(show_confirmation)
+	if phase == "TOWN":
+		_reset_explore_guide_state()
+	_present_battle_guide(show_combat)
 	if settings_open:
 		_present_settings(field and not opening_lines.is_empty())
 	elif (_town_event_active() or _explore_event_active()) and confirmation.is_empty():
@@ -1765,15 +1820,22 @@ func _render_resources(visible_on_screen: bool) -> void:
 		return
 	var budget: Dictionary = view.budget
 	if _chapter_goal.visible and not view.get("chapter", {}).get("archived", false):
-		_resource_totals.text = ChapterCopy.text("UI.S02.HUD.RES_BAR", [
-			int(resources.copper), int(resources.crystal), int(view.supply), int(view.day)])
+		_resource_totals.text = "铜币 %d　结晶 %d　补给 %d　第 %d 日" % [
+			int(resources.copper), int(resources.crystal), int(view.supply), int(view.day)]
 	else:
 		_resource_totals.text = "铜币 %d　结晶 %d　出征 %d/%d　战斗 %d/%d Cost" % [
 			int(resources.copper), int(resources.crystal), int(resources.expedition_used), int(budget.expedition),
 			int(resources.battle_used), int(budget.battle)]
+	var carried: Dictionary = resources.get("carried", {})
+	var show_carried: bool = str(view.get("phase", "")) in ["EXPLORE", "BATTLE"]
 	var materials := PackedStringArray()
 	for material: String in resources.warehouse:
-		materials.append("%s %d" % [CARGO_NAMES[material], int(resources.warehouse[material])])
+		var stored := int(resources.warehouse[material])
+		var held := int(carried.get(material, 0)) if show_carried else 0
+		if held > 0:
+			materials.append("%s %d(+%d)" % [CARGO_NAMES[material], stored, held])
+		else:
+			materials.append("%s %d" % [CARGO_NAMES[material], stored])
 	_material_totals.text = "　".join(materials)
 
 
@@ -1913,7 +1975,8 @@ func _present_town_spotlight(active: bool) -> void:
 		stage_key = "commission-action" if _town_drawer_open else "commission-building"
 		action = "quest commission CONFIRM" if _town_drawer_open else ""
 		building = "" if _town_drawer_open else "commission"
-		line = "先点击亮处的委任处登记。接下侦路委任后，就能领到队伍与补给。"
+		line = "点击亮处的「接受委任」，登记领取队伍与补给。" if _town_drawer_open else \
+			"先点击亮处的委任处登记。接下侦路委任后，就能领到队伍与补给。"
 	elif int(view.get("supply", 0)) < 1:
 		stage_key = "supply-action" if _town_drawer_open else "supply-building"
 		action = "buy_supply 1" if _town_drawer_open else ""
@@ -2023,12 +2086,19 @@ func _mount_explore(active: bool) -> void:
 			_explore_ui.compose(_field_title_font, ui_font)
 			_explore_ui.action_requested.connect(_explore_hud_action)
 			_explore_ui.route_requested.connect(_request_explore_shortcut)
+			_explore_ui.guide_action.connect(_on_explore_guide_action)
 			board.stage.explore_pose.connect(_explore_ui.follow_commander)
+			_explore_spotlight = TownSpotlight.new()
+			add_child(_explore_spotlight)
+			_explore_spotlight.compose(_field_title_font)
+			_explore_spotlight.next_requested.connect(_advance_contact_spotlight)
+			_explore_spotlight.skip_requested.connect(_skip_explore_guide)
 			_explore_event = TownEventDialogue.new()
 			add_child(_explore_event)
 			_explore_event.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 			_explore_event.compose(_field_title_font, ui_font)
 			_explore_event.choice_selected.connect(_select_explore_event_choice)
+			_explore_event.advance_requested.connect(_advance_explore_narrative)
 			_explore_event.closed.connect(_close_explore_event)
 		_explore_aspect = get_window().content_scale_aspect
 		get_window().content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
@@ -2065,6 +2135,8 @@ func _mount_explore(active: bool) -> void:
 		get_window().content_scale_aspect = _explore_aspect
 		_explore_ui.show_panel("", "", true)
 		_explore_ui.present_toast("")
+		_explore_ui.present_guide("", "", "")
+		_hide_explore_spotlight()
 		_explore_ui.hide()
 		_frame.show()
 
@@ -2077,17 +2149,46 @@ func _explore_goal_text() -> String:
 	return "目标：%s  ▸" % (goal.trim_prefix("当前目标：") if not goal.is_empty() else "继续远征")
 
 
+func _explore_display_site(route: Dictionary) -> String:
+	var raw_site := str(view.get("site", ""))
+	if not raw_site.is_empty() and raw_site != "<null>":
+		return _site_name(raw_site, "林间道路")
+	var field: Variant = model.get("map")
+	if field is Dictionary and field.has("position"):
+		var here: Array = field.position
+		var best_id := ""
+		var best_dist := 3
+		for entry: Dictionary in field.get("objects", []):
+			if not entry.get("near", false) or not entry.get("visible", false) or entry.has("command"):
+				continue
+			var pos: Array = entry.get("position", [])
+			if pos.size() == 2:
+				var dq := int(pos[0]) - int(here[0])
+				var dr := int(pos[1]) - int(here[1])
+				var dist := maxi(absi(dq), maxi(absi(dr), absi(dq + dr)))
+				if dist < best_dist:
+					best_dist = dist
+					best_id = str(entry.id)
+		if not best_id.is_empty():
+			return _site_name(best_id, "林间道路")
+	return "林间道路"
+
+
 func _present_explore(confirming: bool) -> void:
 	var route: Dictionary = view.get("route", {}).duplicate()
 	route["observed"] = view.get("observation") is Dictionary
 	var store: Dictionary = view.get("resources", {})
-	var site := _site_name(str(view.get("site", "")), "林间道路")
+	var site := _explore_display_site(route)
 	var panel := "confirm" if confirming else _explore_panel
 	if panel.is_empty() and _contact_shell():
 		panel = "contact"
+	if not confirming:
+		_try_open_explore_narrative(false)
+	_explore_rendered_site = str(view.get("site", ""))
+	_explore_rendered_region = str(view.get("region", ""))
 	var titles := {"map": "区域路线图", "items": "随身道具", "team": "随行小队",
 		"log": "行程日志", "goal": "远征目标", "menu": "远征菜单", "confirm": "确认操作",
-		"contact": "林道接敌 · 战前布阵"}
+		"contact": site + " · 战前布阵"}
 	_explore_ui.set_event_active(_explore_event_active())
 	board.set_explore_event_active(_explore_event_active())
 	_explore_ui.present({
@@ -2104,8 +2205,9 @@ func _present_explore(confirming: bool) -> void:
 	if not panel.is_empty() and panel not in ["map", "confirm", "contact"]:
 		_fit_explore_drawer.call_deferred(panel)
 	var show_docks := panel != "map" and not settings_open and not confirming and not _explore_event_active()
-	_explore_ui.show_docks(_subtitle_row.visible and show_docks and not _contact_shell())
+	_explore_ui.show_docks(false)
 	_explore_ui.present_toast(notice.text if show_docks else "")
+	_present_explore_guide(confirming)
 	for button in [dialogue_next, dialogue_skip]:
 		_style_town_action(button, "TownQuick", 15, 30)
 		button.size_flags_horizontal = SIZE_SHRINK_END
@@ -2114,6 +2216,276 @@ func _present_explore(confirming: bool) -> void:
 			var button: Button = _explore_ui.buttons[key]
 			if button.is_visible_in_tree():
 				command_buttons[key] = button
+
+
+func _reset_explore_guide_state() -> void:
+	_explore_guide_skipped = false
+	_explore_guide_map_done = false
+	_explore_guide_interacted = false
+	_explore_guide_contact_step = 0
+	_explore_guide_battle_done = false
+	_explore_guide_plan_dismissed = false
+	_explore_guide_overlook_dismissed = false
+	_explore_guide_active_step = ""
+	_explore_postbattle_handoff_pending = ""
+	_explore_postbattle_handoff_done.clear()
+	_last_rendered_phase = ""
+	_hide_explore_spotlight()
+
+
+func _hide_explore_spotlight() -> void:
+	if is_instance_valid(_explore_spotlight):
+		_explore_spotlight.set_continue("", false)
+		_explore_spotlight.set_skip("")
+		_explore_spotlight.present("", null, "", "", true, false)
+
+
+func _is_contact_plan_guide_active() -> bool:
+	if not _explore_guide_enabled or _explore_guide_skipped or _explore_guide_plan_dismissed:
+		return false
+	if not view.get("tutorial_area", false) or not _contact_shell():
+		return false
+	var cleared: Array = view.get("route", {}).get("cleared", [])
+	return "A" in cleared and not view.get("owned_plans", []).is_empty() \
+		and view.get("equipped_plans", []).is_empty()
+
+
+func _compute_explore_guide_step() -> String:
+	if not _explore_guide_enabled or _explore_guide_skipped or not view.get("tutorial_area", false):
+		return ""
+	if client.blocked or settings_open or captions_open or not confirmation.is_empty() \
+			or _explore_event_active() or _is_battle_finishing():
+		return ""
+	var route: Dictionary = view.get("route", {})
+	var cleared: Array = route.get("cleared", [])
+	if _contact_shell():
+		if not _explore_panel.is_empty():
+			return ""
+		if "A" not in cleared and str(view.get("site", "")) == "A" and _explore_guide_contact_step < 2:
+			return "contact-deploy-4a" if _explore_guide_contact_step == 0 else "contact-deploy-4b"
+		if _is_contact_plan_guide_active():
+			return "contact-plan"
+		return ""
+	if not _explore_walk_mode or not _explore_panel.is_empty():
+		return ""
+	var field: Dictionary = model.get("map", {}) if model.get("map") is Dictionary else {}
+	var steps := int(field.get("steps", 0))
+	var observed: bool = view.get("observation") is Dictionary
+	if "A" in cleared and "G" in cleared and not observed and not _explore_guide_overlook_dismissed:
+		return "explore-overlook"
+	if steps == 0 and cleared.is_empty() and str(view.get("site", "")) == "I":
+		return "explore-move"
+	if not _explore_guide_interacted:
+		var states: Dictionary = route.get("site_states", {})
+		for near_id: String in route.get("nearby", []):
+			if near_id == "I":
+				continue
+			var st := str(states.get(near_id, {}).get("state", "pending"))
+			if st in ["pending", "partial"]:
+				return "explore-interact"
+	if not _explore_guide_map_done and (steps >= 2 or field.get("objects", []).size() >= 2):
+		return "explore-map"
+	return ""
+
+
+func _present_explore_guide(confirming: bool) -> void:
+	if confirming:
+		_explore_guide_active_step = ""
+		_explore_ui.present_guide("", "", "")
+		_hide_explore_spotlight()
+		return
+	var step := _compute_explore_guide_step()
+	_explore_guide_active_step = step
+	if step == "contact-deploy-4a" or step == "contact-deploy-4b":
+		_explore_ui.present_guide("", "", "")
+		var target: Control = _contact_party_panel if step == "contact-deploy-4a" else _contact_fight_button
+		if not is_instance_valid(target):
+			_hide_explore_spotlight()
+			return
+		var prompt := "调整随队站位" if step == "contact-deploy-4a" else "点击此处开战"
+		var speaker := "沈砚 · 战前布阵 (1/2)" if step == "contact-deploy-4a" else "沈砚 · 战前布阵 (2/2)"
+		var copy := "拖动队员到左侧高亮格调整站位，拖回名册转为预备；抽屉右上角显示当前战斗 Cost。" if step == "contact-deploy-4a" else \
+			"敌我位置确认无误后，直接点击右侧「确认开战」进入战斗。"
+		_explore_spotlight.set_continue("下一步 ▸" if step == "contact-deploy-4a" else "", not client.busy)
+		_explore_spotlight.set_skip("跳过远征引导")
+		_explore_spotlight.present(step, target, copy, speaker, settings["低动态"], settings["大字"], prompt)
+		return
+	_hide_explore_spotlight()
+	match step:
+		"explore-move":
+			_explore_ui.present_guide(step, "沈砚 · 探索移动",
+				"用 WASD / 方向键 或 点击地面 沿林道前进。左上角随时可查看本趟目标。", false, false)
+		"explore-map":
+			_explore_ui.present_guide(step, "沈砚 · 路线图",
+				"按 [M] 或点右上 展开 可查看路线图，不同图标对应战斗、物资与远眺点，并会标记是否已交互。", true, true)
+		"explore-interact":
+			_explore_ui.present_guide(step, "沈砚 · 现场交互",
+				"走近站点后，按 [E] 或直接点击地上标牌即可交互。", false, false)
+		"contact-plan":
+			_explore_ui.present_guide(step, "沈砚 · 战前方案",
+				"刚才林道战后记下的战术方案，可在右侧「战前方案」点击采用生效。", true, false)
+		"explore-overlook":
+			_explore_ui.present_guide(step, "沈砚 · 防漏提醒",
+				"两战已胜，记得先去 远眺点 执行「观察并记录」，再从 归路 安全返城。", true, false)
+		_:
+			_explore_ui.present_guide("", "", "")
+
+
+func _advance_contact_spotlight() -> void:
+	if _explore_guide_active_step == "contact-deploy-4a":
+		_explore_guide_contact_step = 1
+	else:
+		_explore_guide_contact_step = 2
+	_render()
+
+
+func _skip_explore_guide() -> void:
+	_explore_guide_skipped = true
+	_explore_guide_active_step = ""
+	_hide_explore_spotlight()
+	if is_instance_valid(_explore_ui):
+		_explore_ui.present_guide("", "", "")
+	if is_instance_valid(_battle_guide_card):
+		_battle_guide_card.hide()
+	_render()
+	_schedule_battle()
+
+
+func _on_explore_guide_action(action: String) -> void:
+	if action == "skip":
+		_skip_explore_guide()
+		return
+	match _explore_guide_active_step:
+		"explore-map": _explore_guide_map_done = true
+		"contact-plan": _explore_guide_plan_dismissed = true
+		"explore-overlook": _explore_guide_overlook_dismissed = true
+		"battle-controls": _explore_guide_battle_done = true
+	_render()
+
+
+func _ensure_battle_guide_card() -> void:
+	if _battle_guide_layer != null:
+		return
+	_battle_guide_layer = CanvasLayer.new()
+	_battle_guide_layer.layer = 6
+	add_child(_battle_guide_layer)
+	var root_box := Control.new()
+	root_box.mouse_filter = MOUSE_FILTER_IGNORE
+	_battle_guide_layer.add_child(root_box)
+	root_box.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_battle_guide_card = Panel.new()
+	_battle_guide_card.mouse_filter = MOUSE_FILTER_PASS
+	var plate := StyleBoxFlat.new()
+	plate.bg_color = Color("221912f2")
+	plate.border_color = Color("c69a5c")
+	plate.set_border_width_all(1)
+	plate.border_width_left = 4
+	plate.set_corner_radius_all(5)
+	plate.shadow_size = 7
+	plate.shadow_color = Color("0b0806a3")
+	_battle_guide_card.add_theme_stylebox_override("panel", plate)
+	root_box.add_child(_battle_guide_card)
+	var stack := VBoxContainer.new()
+	stack.mouse_filter = MOUSE_FILTER_IGNORE
+	stack.add_theme_constant_override("separation", 6)
+	_battle_guide_card.add_child(stack)
+	stack.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	stack.offset_left = 15.0
+	stack.offset_right = -14.0
+	stack.offset_top = 10.0
+	stack.offset_bottom = -10.0
+	var top := HBoxContainer.new()
+	top.mouse_filter = MOUSE_FILTER_IGNORE
+	top.add_theme_constant_override("separation", 8)
+	stack.add_child(top)
+	_battle_guide_speaker = Label.new()
+	_battle_guide_speaker.mouse_filter = MOUSE_FILTER_IGNORE
+	_battle_guide_speaker.size_flags_horizontal = SIZE_EXPAND_FILL
+	_battle_guide_speaker.add_theme_font_override("font", _field_title_font if _field_title_font != null else ui_font)
+	_battle_guide_speaker.add_theme_color_override("font_color", Color("e8c488"))
+	top.add_child(_battle_guide_speaker)
+	_battle_guide_ack = Button.new()
+	_battle_guide_ack.text = "知道了"
+	_battle_guide_ack.theme_type_variation = &"TownQuick"
+	_battle_guide_ack.focus_mode = FOCUS_NONE
+	_battle_guide_ack.mouse_default_cursor_shape = CURSOR_POINTING_HAND
+	_battle_guide_ack.add_theme_font_override("font", ui_font)
+	_battle_guide_ack.pressed.connect(func() -> void:
+		_explore_guide_battle_done = true
+		_present_battle_guide(true)
+		_schedule_battle()
+	)
+	top.add_child(_battle_guide_ack)
+	_battle_guide_skip = Button.new()
+	_battle_guide_skip.text = "跳过远征引导"
+	_battle_guide_skip.theme_type_variation = &"TownPill"
+	_battle_guide_skip.focus_mode = FOCUS_NONE
+	_battle_guide_skip.mouse_default_cursor_shape = CURSOR_POINTING_HAND
+	_battle_guide_skip.add_theme_font_override("font", ui_font)
+	_battle_guide_skip.modulate = Color("d8cab8")
+	_battle_guide_skip.pressed.connect(_skip_explore_guide)
+	top.add_child(_battle_guide_skip)
+	_battle_guide_body = Label.new()
+	_battle_guide_body.mouse_filter = MOUSE_FILTER_IGNORE
+	_battle_guide_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_battle_guide_body.add_theme_font_override("font", ui_font)
+	_battle_guide_body.add_theme_color_override("font_color", Color("f2e5cd"))
+	_battle_guide_body.add_theme_constant_override("line_spacing", 3)
+	stack.add_child(_battle_guide_body)
+	_battle_guide_card.hide()
+	resized.connect(_layout_battle_guide_card)
+
+
+func _present_battle_guide(show_combat: bool) -> void:
+	var snapshot: Variant = view.get("battle_view")
+	var active: bool = show_combat and _explore_guide_enabled and not _explore_guide_skipped \
+		and not _explore_guide_battle_done and view.get("tutorial_area", false) \
+		and snapshot is Dictionary and str(snapshot.get("encounter", "")) == "INTRO-EN01" \
+		and not snapshot.get("finished", false) \
+		and model.get("active") == null
+	if not active:
+		if _explore_guide_active_step == "battle-controls":
+			_explore_guide_active_step = ""
+		if is_instance_valid(_battle_guide_card):
+			_battle_guide_card.hide()
+		return
+	_ensure_battle_guide_card()
+	_explore_guide_active_step = "battle-controls"
+	_battle_guide_speaker.text = "◆  沈砚 · 战斗操控"
+	_battle_guide_body.text = "战斗会按拍自动推进：按 [空格] 可暂停/继续，点击场上单位查看属性与意图；左下可调倍速，右下可查看战报或撤退。"
+	_battle_guide_card.show()
+	_layout_battle_guide_card()
+	_layout_battle_guide_card.call_deferred()
+
+
+func _layout_battle_guide_card() -> void:
+	if not is_instance_valid(_battle_guide_card) or not _battle_guide_card.visible:
+		return
+	var view_size := get_viewport_rect().size
+	var unit := clampf(minf(view_size.x / 1280.0, view_size.y / 760.0), 0.55, 1.4)
+	var large: bool = settings["大字"]
+	var board_rect := board.get_global_rect() if is_instance_valid(board) and board.size.x > 100.0 \
+		else Rect2(Vector2(18.0, 82.0), Vector2(view_size.x - _side_panel.size.x - 36.0, view_size.y - 160.0))
+	var max_w := maxf(300.0, board_rect.size.x - 28.0)
+	var width := clampf((620.0 if large else 530.0) * unit, 300.0, max_w)
+	var speaker_px := maxi(13, roundi((18.0 if large else 15.0) * unit))
+	var body_px := maxi(13, roundi((18.0 if large else 14.0) * unit))
+	var btn_px := maxi(12, roundi((15.0 if large else 13.0) * unit))
+	_battle_guide_speaker.add_theme_font_size_override("font_size", speaker_px)
+	_battle_guide_body.add_theme_font_size_override("font_size", body_px)
+	for btn: Button in [_battle_guide_ack, _battle_guide_skip]:
+		btn.add_theme_font_size_override("font_size", btn_px)
+		btn.custom_minimum_size.y = maxf(24.0, roundf((30.0 if large else 25.0) * unit))
+	var inner_w := maxf(180.0, width - 32.0)
+	var text_h := ui_font.get_multiline_string_size(_battle_guide_body.text, HORIZONTAL_ALIGNMENT_LEFT, inner_w, body_px,
+		-1, TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE).y
+	var header_h := maxf((_field_title_font if _field_title_font != null else ui_font).get_height(speaker_px),
+		_battle_guide_skip.custom_minimum_size.y)
+	var height := ceilf(header_h + text_h + 30.0)
+	var left_x := maxf(board_rect.position.x + 14.0, 22.0 * unit)
+	var top_y := maxf(board_rect.position.y + 12.0, 86.0 * unit)
+	_battle_guide_card.position = Vector2(left_x, top_y).round()
+	_battle_guide_card.size = Vector2(width, height).round()
 
 
 func _fit_explore_drawer(panel: String) -> void:
@@ -2145,6 +2517,8 @@ func _explore_hud_action(key: String) -> void:
 	var mode: String = {"field-items": "items", "explore-team": "team", "explore-log": "log",
 		"explore-goal": "goal", "explore-map": "map", "explore-menu": "menu"}.get(key, "")
 	_explore_panel = "" if mode == _explore_panel else mode
+	if _explore_panel == "map":
+		_explore_guide_map_done = true
 	_explore_queue = ""
 	_reset_explore_input()
 	field_items_open = _explore_panel == "items"
@@ -2197,9 +2571,16 @@ func _explore_log() -> void:
 	var history: Array = model.get("history", [])
 	if history.is_empty():
 		_label(actions, "本次行军暂无已记录内容。", MUTED, 16)
-	for index in range(history.size() - 1, maxi(-1, history.size() - 13), -1):
+	var shown_logs := 0
+	for index in range(history.size() - 1, -1, -1):
+		if shown_logs >= 12:
+			break
 		var entry: Dictionary = history[index]
-		_label(actions, "第 %d 日 · %s" % [int(entry.day), str(entry.title)], MUTED, 16)
+		var title := str(entry.get("title", "")).strip_edges()
+		if title.is_empty() or title.contains("领取材料或留在原处") or title.contains("暂留原处"):
+			continue
+		_label(actions, "第 %d 日 · %s" % [int(entry.day), title], MUTED, 16)
+		shown_logs += 1
 	var trip: Dictionary = view.get("last_trip", {})
 	if not trip.is_empty():
 		_town_rule(actions)
@@ -2222,12 +2603,13 @@ func _contact_deployment_actions() -> void:
 		group.allow_unpress = true
 		for enemy: Dictionary in enemies:
 			var chip := _button("%s %s" % [enemy.badge, enemy.name], "inspect-enemy-" + enemy.id,
-				board.select_contact_enemy.bind(enemy.id), not client.busy, outlook)
+				_select_contact_enemy.bind(enemy.id), not client.busy, outlook)
 			_style_inspection_action(chip, "TownPill")
-			chip.tooltip_text = "在战场定位" + str(enemy.name)
+			chip.tooltip_text = "定位并查看" + str(enemy.name) + "情报"
 			chip.toggle_mode = true
 			chip.button_group = group
 			chip.set_pressed_no_signal(board.contact_enemy_id == enemy.id)
+		_contact_enemy_card(enemies)
 		_town_rule(actions)
 
 	var party: Array = view.get("party", [])
@@ -2251,6 +2633,58 @@ func _contact_deployment_actions() -> void:
 	var fight := _input_action("确认开战", "fight", [], "", blocker.is_empty() and not empty, footer)
 	_style_town_action(fight, "TownDepart", 16, 42)
 	fight.size_flags_stretch_ratio = 1.3
+	_contact_fight_button = fight
+
+
+func _select_contact_enemy(id: String) -> void:
+	board.select_contact_enemy(id)
+	_render()
+
+
+func _contact_enemy_card(enemies: Array) -> void:
+	if board.contact_enemy_id.is_empty():
+		return
+	var target := {}
+	for enemy: Dictionary in enemies:
+		if str(enemy.get("id", "")) == board.contact_enemy_id:
+			target = enemy
+			break
+	if target.is_empty():
+		return
+	var card := PanelContainer.new()
+	card.add_theme_stylebox_override("panel", _box("2a1c14d9", "c68c5399", 5, 10))
+	actions.add_child(card)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 4)
+	card.add_child(box)
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 8)
+	box.add_child(head)
+	var title := _label(head, "%s · %s" % [str(target.get("badge", "敌")), str(target.get("name", ""))], GOLD, 16)
+	title.size_flags_horizontal = SIZE_EXPAND_FILL
+	var close := _button("×", "inspect-enemy-close", _select_contact_enemy.bind(""), true, head)
+	_style_inspection_action(close, "TownPill")
+	var stats: Dictionary = target.get("stats", {})
+	var atk_type := str(target.get("attack_type", "physical")).to_lower()
+	var is_mag := atk_type in ["mag", "magic", "magical"]
+	var atk_val := int(stats.get("magic_attack", stats.get("matk", 0))) if is_mag \
+		else int(stats.get("physical_attack", stats.get("patk", stats.get("atk", 0))))
+	var atk_label := ("法攻 %d" if is_mag else "物攻 %d") % atk_val
+	var pdef := int(stats.get("physical_defense", stats.get("pdef", 0)))
+	var mdef := int(stats.get("magic_defense", stats.get("mdef", 0)))
+	var summary := "生命 %d · %s · 物防/法防 %d/%d · 射程 %d" % [
+		int(target.get("hp", stats.get("hp", 0))), atk_label,
+		pdef, mdef, int(target.get("range", 1))]
+	_label(box, summary, INK, 14)
+	var moves: Array = target.get("moves", [])
+	if not moves.is_empty():
+		var move_parts: PackedStringArray = []
+		for mv: Dictionary in moves:
+			var mname := str(mv.get("name", ""))
+			if not mname.is_empty():
+				move_parts.append("%s（蓄力%d拍 · 射程%d）" % [mname, int(mv.get("windup", 0)), int(mv.get("range", 1))])
+		if not move_parts.is_empty():
+			_label(box, "招式：" + " / ".join(move_parts), MUTED, 13)
 
 
 func _explore_action_row(parent: Container) -> HBoxContainer:
@@ -2262,16 +2696,28 @@ func _explore_action_row(parent: Container) -> HBoxContainer:
 
 
 func _explore_roster_cards() -> void:
-	var grid := GridContainer.new()
-	grid.columns = 2
-	grid.size_flags_horizontal = SIZE_EXPAND_FILL
-	grid.add_theme_constant_override("h_separation", 8)
-	grid.add_theme_constant_override("v_separation", 6)
-	actions.add_child(grid)
+	var deployed_list: Array[Dictionary] = []
+	var reserve_list: Array[Dictionary] = []
 	for member: Dictionary in view.get("party", []):
-		var row := TownRosterRow.new()
-		grid.add_child(row)
-		row.present(member, _name(member), false, settings["大字"], ui_font, false, false)
+		if bool(member.get("deployed", false)):
+			deployed_list.append(member)
+		else:
+			reserve_list.append(member)
+	for section: Array in [["已上阵", deployed_list], ["预备队员", reserve_list]]:
+		var members: Array = section[1]
+		if members.is_empty():
+			continue
+		_label(actions, "%s (%d)" % [section[0], members.size()], GOLD if section[0] == "已上阵" else MUTED, 15)
+		var grid := GridContainer.new()
+		grid.columns = 2
+		grid.size_flags_horizontal = SIZE_EXPAND_FILL
+		grid.add_theme_constant_override("h_separation", 8)
+		grid.add_theme_constant_override("v_separation", 6)
+		actions.add_child(grid)
+		for member: Dictionary in members:
+			var row := TownRosterRow.new()
+			grid.add_child(row)
+			row.present(member, _name(member), false, settings["大字"], ui_font, false, false)
 
 
 func _dismiss_explore_notice() -> void:
@@ -2336,13 +2782,133 @@ func _explore_narrative_key(id: String) -> String:
 
 
 func _is_seen_explore_narrative(active: Dictionary) -> bool:
-	return _explore_full_bleed and _explore_seen_narrative.has(_explore_narrative_key(active.get("id", "")))
+	var id := str(active.get("id", ""))
+	return _explore_full_bleed and (not id.is_empty()) \
+		and (_explore_seen_narrative.has(_explore_narrative_key(id)) or _explore_seen_narrative.has(id))
+
+
+func _can_fast_render_explore_walk() -> bool:
+	if not _explore_last_walkto or not _explore_walk_mode or not _can_mount_explore() or _field_contact():
+		return false
+	if not _explore_panel.is_empty() or _explore_event_active() or settings_open or captions_open \
+			or not confirmation.is_empty() or _first_expedition_open or client.blocked or _is_battle_finishing():
+		return false
+	if str(view.get("site", "")) != _explore_rendered_site or str(view.get("region", "")) != _explore_rendered_region:
+		return false
+	if theme.default_font_size != (24 if settings["大字"] else 16):
+		return false
+	if not notice.text.strip_edges().is_empty():
+		return false
+	var active: Variant = model.get("active")
+	if ExploreEventScripts.is_auto_narrative(active) and not _is_seen_explore_narrative(active):
+		return false
+	if _explore_guide_enabled and not _explore_guide_skipped and view.get("tutorial_area", false):
+		if _compute_explore_guide_step() != _explore_guide_active_step:
+			return false
+	return true
+
+
+func _render_explore_walk_fast() -> void:
+	_explore_last_walkto = false
+	board.set_explore_mode(true, _explore_controls_available() and _explore_panel.is_empty())
+	board.update_board(model, selected_id, save_version, settings["低动态"], false, false)
+	var route: Dictionary = view.get("route", {}).duplicate()
+	route["observed"] = view.get("observation") is Dictionary
+	var store: Dictionary = view.get("resources", {})
+	var site := _explore_display_site(route)
+	_explore_ui.present({
+		"location": str(view.get("region_name", "灰栎边道")) + " · " + site,
+		"goal": _explore_goal_text(),
+		"battle_cost": "战斗 Cost %d/%d" % [int(store.get("battle_used", 0)), int(view.get("budget", {}).get("battle", 0))],
+		"resources": "铜币 %d   结晶 %d   补给 %d   第 %d 日" % [int(store.get("copper", 0)),
+			int(store.get("crystal", 0)), int(view.get("supply", 0)), int(view.get("day", 0))],
+		"materials": _material_totals.text,
+		"items": "道具 %d/4" % int(view.get("consumables", {}).get("slots", 0)),
+	}, model.get("map", {}), route, Board.REGION_ROUTE_ART.get(view.get("region"), ""),
+		settings["大字"], settings["低动态"], client.busy)
+
+
+func _try_open_explore_narrative(render_now := false) -> bool:
+	if not _explore_auto_narrative_enabled or not _explore_walk_mode or not _explore_controls_available() or not _explore_panel.is_empty() \
+			or client.busy or _explore_event_active() or not _explore_narrative_request.is_empty() \
+			or board.stage.explore_walking():
+		return false
+	var active: Variant = model.get("active")
+	if not ExploreEventScripts.is_auto_narrative(active) or _is_seen_explore_narrative(active):
+		var loc_key := _explore_location_key()
+		var active_id := str(active.get("id", "")) if active is Dictionary else ""
+		if not _explore_postbattle_handoff_done.has(loc_key) and _has_pending_postbattle_reward() \
+				and _explore_has_site_panel() \
+				and (_is_postbattle_narrative(active_id) or _explore_postbattle_handoff_pending == loc_key):
+			_explore_postbattle_handoff_done[loc_key] = true
+			_explore_postbattle_handoff_pending = ""
+			_open_explore_site_panel(render_now)
+			return true
+		return false
+	var scene := ExploreEventScripts.build_narrative_scene(active, view, view.get("party", []))
+	if scene.is_empty():
+		return false
+	_dismiss_explore_notice()
+	_reset_explore_input()
+	_explore_queue = ""
+	_explore_event_scene = scene
+	_explore_event_at = _explore_location_key()
+	_explore_event.play(scene, settings["大字"], settings["低动态"])
+	if render_now:
+		_render()
+	return true
+
+
+func _advance_explore_narrative() -> void:
+	if not _explore_event_active() or not _explore_event_scene.get("auto_narrative", false) \
+			or client.busy or client.blocked or not _explore_narrative_request.is_empty():
+		return
+	var narrative_id := str(_explore_event_scene.get("narrative_id", ""))
+	if narrative_id.is_empty():
+		_explore_event.dismiss()
+		return
+	_explore_narrative_request = {
+		"id": narrative_id,
+		"cursor": int(_explore_event_scene.get("narrative_cursor", 0)),
+		"version": int(client.frame.get("state_version", -1)),
+	}
+	_explore_event.set_working(true)
+	if not client.submit("dialogue", ["next"]) and not client.busy:
+		_finish_explore_narrative_request()
+
+
+func _finish_explore_narrative_request() -> void:
+	if _explore_narrative_request.is_empty():
+		return
+	var request := _explore_narrative_request
+	_explore_narrative_request = {}
+	if client.blocked or not _explore_event_active() or not _explore_event_scene.get("auto_narrative", false):
+		return
+	var active: Variant = model.get("active")
+	var req_id := str(request.get("id", ""))
+	if active is Dictionary and str(active.get("id", "")) == req_id:
+		var new_cursor := int(active.get("cursor", 0))
+		var total := maxi(1, int(active.get("line_count", 1)))
+		if new_cursor > int(request.get("cursor", -1)):
+			var next_line := ExploreEventScripts.build_narrative_line(active, view, view.get("party", []))
+			var has_more := new_cursor + 1 < total
+			_explore_event_scene["narrative_cursor"] = new_cursor
+			_explore_event_scene["narrative_count"] = total
+			_explore_event_scene["has_more"] = has_more
+			_explore_event.append_line(next_line, has_more, new_cursor, total)
+			return
+	_explore_seen_narrative[_explore_narrative_key(req_id)] = true
+	_explore_seen_narrative[req_id] = true
+	_explore_event.set_working(false)
+	_explore_event.dismiss()
 
 
 func _open_explore_site_panel(render_now := true) -> void:
 	if not _explore_controls_available() or client.busy or not _explore_has_site_panel():
 		return
 	var site := str(view.get("site", ""))
+	if not site.is_empty() and site != "I":
+		_explore_guide_interacted = true
 	var active: Variant = model.get("active")
 	var scene := ExploreEventScripts.build_site_scene(site, view, active, view.get("party", []), board)
 	if scene.is_empty():
@@ -2430,6 +2996,12 @@ func _select_explore_event_choice(action: Dictionary) -> void:
 	if not confirmation_text.is_empty():
 		var confirmed := action.duplicate()
 		confirmed.erase("confirm_text")
+		confirmed.erase("subtitle")
+		confirmed["primary"] = true
+		var base_label := str(confirmed.get("label", ""))
+		if not base_label.begins_with("确认"):
+			var verb := "确认登记 · " if action.get("command") == "tutorial" and not action.get("args", []).is_empty() and str(action.args[0]) == "plan" else "确认 · "
+			confirmed["label"] = verb + base_label
 		var original: Dictionary = _explore_event_scene.lines.back()
 		var line := original.duplicate()
 		line.text = confirmation_text
@@ -2439,7 +3011,8 @@ func _select_explore_event_choice(action: Dictionary) -> void:
 			confirmed
 		]}, settings["大字"], settings["低动态"])
 		return
-	_explore_event_request = {"action": action, "version": int(client.frame.state_version)}
+	var carried_before: Dictionary = view.get("resources", {}).get("carried", {}).duplicate()
+	_explore_event_request = {"action": action, "version": int(client.frame.state_version), "carried_before": carried_before}
 	_explore_event.set_working(true)
 	if not client.submit(action.command, action.args) and not client.busy:
 		_finish_explore_event_request()
@@ -2458,6 +3031,13 @@ func _finish_explore_event_request() -> void:
 		_dismiss_explore_notice()
 		_explore_event.show_error(message, _explore_event_scene)
 		return
+	var carried_before: Dictionary = request.get("carried_before", {})
+	var carried_after: Dictionary = view.get("resources", {}).get("carried", {})
+	var gained_parts: PackedStringArray = []
+	for mat_key: String in ["iron", "fiber", "herb", "crystal_shard"]:
+		var delta := int(carried_after.get(mat_key, 0)) - int(carried_before.get(mat_key, 0))
+		if delta > 0:
+			gained_parts.append("%s +%d" % [CARGO_NAMES.get(mat_key, mat_key), delta])
 	_dismiss_explore_notice()
 	var action: Dictionary = request.action
 	if action.command == "tutorial" and action.args == ["observe"] and view.get("observation") is Dictionary:
@@ -2467,31 +3047,116 @@ func _finish_explore_event_request() -> void:
 			return
 	_explore_event.set_working(false)
 	_explore_event.dismiss()
+	if not gained_parts.is_empty():
+		notice.text = "已收入随行包裹：%s（安全归城后入库）" % "、".join(gained_parts)
+		if is_instance_valid(_explore_ui):
+			_explore_ui.present_toast(notice.text)
 
 
 func _reset_explore_event() -> void:
 	_explore_event_scene = {}
 	_explore_event_request = {}
+	_explore_narrative_request = {}
 	_explore_event_at = ""
 	if is_instance_valid(_explore_event):
 		_explore_event.reset()
 
 
+func _has_pending_postbattle_reward() -> bool:
+	var site := str(view.get("site", ""))
+	if site.is_empty() or site == "<null>":
+		return false
+	var cleared: Array = view.get("route", {}).get("cleared", [])
+	if site not in cleared:
+		return false
+	if view.get("tutorial_area", false):
+		var notes: Dictionary = view.get("choice_notes", {})
+		if site == "A" and not view.get("plan_offers", []).is_empty() and str(notes.get("plan", "")).is_empty():
+			return true
+		if site == "G" and not view.get("gear_offers", []).is_empty() and str(notes.get("cache", "")).is_empty():
+			return true
+	if not view.get("field_book_rewards", {}).get("offer", {}).is_empty():
+		return true
+	return false
+
+
+func _is_postbattle_narrative(narrative_id: String) -> bool:
+	if narrative_id.is_empty():
+		return false
+	if narrative_id.ends_with("-first_win") or narrative_id.ends_with("-root_win"):
+		return true
+	var site := str(view.get("site", ""))
+	var cleared: Array = view.get("route", {}).get("cleared", [])
+	return not site.is_empty() and site in cleared \
+		and ExploreEventScripts.matches_site_narrative(site, {"id": narrative_id})
+
+
 func _close_explore_event() -> void:
+	var was_auto: bool = _explore_event_scene.get("auto_narrative", false)
+	var narrative_id := str(_explore_event_scene.get("narrative_id", ""))
 	_reset_explore_event()
+	if was_auto and not narrative_id.is_empty():
+		_explore_seen_narrative[_explore_narrative_key(narrative_id)] = true
+		_explore_seen_narrative[narrative_id] = true
+		var loc_key := _explore_location_key()
+		var want_handoff := _is_postbattle_narrative(narrative_id) \
+			and _has_pending_postbattle_reward() \
+			and not _explore_postbattle_handoff_done.has(loc_key)
+		if want_handoff:
+			_explore_postbattle_handoff_done[loc_key] = true
+		var active: Variant = model.get("active")
+		if active is Dictionary and str(active.get("id", "")) == narrative_id and not client.busy and not client.blocked:
+			if want_handoff:
+				_explore_postbattle_handoff_pending = loc_key
+			client.submit("dialogue", ["skip"])
+			return
+		if want_handoff and _explore_has_site_panel():
+			_open_explore_site_panel.call_deferred(true)
+			return
 	_render()
 
 
-func _request_explore_walk(cell: Vector2i, axis := Vector2.ZERO) -> void:
+func _request_explore_walk(cell: Vector2i, axis := Vector2.ZERO, allow_pipeline := false) -> void:
 	if not _explore_controls_available() or not _explore_panel.is_empty() or cell == Board.NO_CELL:
 		return
 	_dismiss_explore_notice()
-	if client.busy or board.stage.explore_walking():
+	if client.busy or (board.stage.explore_walking() and not allow_pipeline):
 		_explore_queued_cell = cell
 		_explore_queue = "<walk>"
 	elif board.explore_path_to(cell).size() >= 2:
 		board.set_explore_step_axis(axis)
 		client.submit("walkto", [str(cell.x), str(cell.y)])
+
+
+func _on_explore_pipeline_ready() -> void:
+	if not _explore_controls_available() or not _explore_panel.is_empty() or client.busy or _explore_held.is_empty():
+		return
+	var still_held: Array[int] = []
+	for key: int in _explore_held:
+		if Input.is_physical_key_pressed(key):
+			still_held.append(key)
+	if still_held.size() != _explore_held.size():
+		_explore_held = still_held
+		if _explore_held.is_empty():
+			_explore_hold_chain = false
+			_explore_hold_started_ms = 0
+			_explore_tap_direction = Vector2.ZERO
+			_explore_tap_anchor = NAN
+			if _explore_queue == "<walk>":
+				_explore_queue = ""
+				_explore_queued_cell = Board.NO_CELL
+			if is_instance_valid(board) and is_instance_valid(board.stage):
+				board.stage.set_explore_hold(false)
+			return
+	var direction := _explore_input_direction()
+	if direction.is_zero_approx():
+		return
+	var anchor := _explore_vertical_anchor_x
+	var axis := direction if _explore_is_vertical(direction) else Vector2.ZERO
+	_explore_hold_chain = true
+	var target: Vector2i = board.explore_step(direction, anchor)
+	if target != Board.NO_CELL:
+		_request_explore_walk(target, axis, true)
 
 
 func _request_explore_shortcut(site: String) -> void:
@@ -2522,14 +3187,21 @@ func _finish_explore_request() -> void:
 		board.set_explore_mode(true, false)
 		board.present_contact_approach(map)
 		return
+	var handoff_key := _explore_postbattle_handoff_pending
+	_explore_postbattle_handoff_pending = ""
 	if not site.is_empty() and view.get("site") == site and _explore_has_site_panel():
 		_open_explore_site_panel(false)
+	elif not handoff_key.is_empty() and handoff_key == _explore_location_key() \
+			and _has_pending_postbattle_reward() and _explore_has_site_panel():
+		_open_explore_site_panel(false)
+	else:
+		_try_open_explore_narrative(false)
 
 
 func _on_explore_arrived() -> void:
 	if _explore_contact_wait:
 		_finish_explore_contact.call_deferred()
-	else:
+	elif not _try_open_explore_narrative(true):
 		_drive_explore_walk.call_deferred()
 
 
@@ -2577,15 +3249,19 @@ func _drive_explore_walk() -> void:
 	elif queued == "<interact>":
 		_request_explore_interaction(_explore_queued_site)
 	else:
+		var holding := not _explore_held.is_empty()
 		var direction := _explore_input_direction()
 		var anchor := _explore_vertical_anchor_x
-		if direction.is_zero_approx() and _explore_held.is_empty():
+		if direction.is_zero_approx() and not holding:
 			direction = _explore_tap_direction
 			anchor = _explore_tap_anchor
 		_explore_tap_direction = Vector2.ZERO
 		if not direction.is_zero_approx():
 			var axis := direction if _explore_is_vertical(direction) else Vector2.ZERO
-			_request_explore_walk(board.explore_step(direction, anchor), axis)
+			if holding:
+				_explore_hold_chain = true
+			var target: Vector2i = board.explore_step(direction, anchor)
+			_request_explore_walk(target, axis)
 
 
 func _explore_input_direction() -> Vector2:
@@ -2611,9 +3287,13 @@ func _refresh_explore_axis(previous: Vector2, direction: Vector2) -> void:
 
 func _reset_explore_input() -> void:
 	_explore_held.clear()
+	_explore_hold_chain = false
+	_explore_hold_started_ms = 0
 	_explore_tap_direction = Vector2.ZERO
 	_explore_tap_anchor = NAN
 	_explore_vertical_anchor_x = NAN
+	if is_instance_valid(board) and is_instance_valid(board.stage):
+		board.stage.set_explore_hold(false)
 
 
 func _handle_explore_key(event: InputEventKey) -> bool:
@@ -2625,6 +3305,16 @@ func _handle_explore_key(event: InputEventKey) -> bool:
 		if not event.pressed:
 			_explore_held.erase(key)
 			var held := _explore_input_direction()
+			if _explore_held.is_empty():
+				_explore_hold_chain = false
+				_explore_hold_started_ms = 0
+				_explore_tap_direction = Vector2.ZERO
+				_explore_tap_anchor = NAN
+				if _explore_queue == "<walk>":
+					_explore_queue = ""
+					_explore_queued_cell = Board.NO_CELL
+			if is_instance_valid(board) and is_instance_valid(board.stage):
+				board.stage.set_explore_hold(not _explore_held.is_empty())
 			_refresh_explore_axis(previous, held)
 			if not held.is_zero_approx():
 				_drive_explore_walk.call_deferred()
@@ -2632,7 +3322,13 @@ func _handle_explore_key(event: InputEventKey) -> bool:
 		if not _explore_controls_available() or not _explore_panel.is_empty():
 			return false
 		if not event.is_echo() and not _explore_held.has(key):
+			var was_empty := _explore_held.is_empty()
 			_explore_held.append(key)
+			if was_empty:
+				_explore_hold_chain = false
+				_explore_hold_started_ms = Time.get_ticks_msec()
+			if is_instance_valid(board) and is_instance_valid(board.stage):
+				board.stage.set_explore_hold(true)
 			var direction := _explore_input_direction()
 			_refresh_explore_axis(previous, direction)
 			_explore_tap_direction = direction
@@ -2869,7 +3565,7 @@ func _render_subtitle() -> void:
 		line = lines[caption_index]
 	else:
 		active = model.get("active")
-		if active is Dictionary and (active.get("id") == "opening" or chapter_history_open or remembrance_history_open \
+		if active is Dictionary and (_explore_full_bleed or active.get("id") == "opening" or chapter_history_open or remembrance_history_open \
 				or _town_event_active() or _explore_event_active() or _is_town_event_receipt(active)
 				or _is_inline_field_receipt(active) or _is_seen_explore_narrative(active)):
 			active = null
@@ -3163,9 +3859,14 @@ func _build_town_tabs() -> void:
 	for state: String in ["normal", "hover", "pressed", "focus", "disabled"]:
 		var style := _box("00000000", "00000000", 0, 3)
 		style.set_border_width_all(0)
-		if state in ["focus", "disabled", "pressed"]:
+		if state in ["disabled", "pressed"]:
 			style.set_border_width(SIDE_BOTTOM, 2)
-			style.border_color = Color("e6a579") if state == "focus" else Color("c8563f")
+			style.border_color = Color("c8563f")
+		elif state == "focus":
+			style.bg_color = Color("5e432b38")
+			style.set_border_width_all(1)
+			style.border_color = Color("d8b27c70")
+			style.set_corner_radius_all(3)
 		theme.set_stylebox(state, "TownTab", style)
 	theme.set_font("font", "TownTab", ui_font)
 	theme.set_color("font_color", "TownTab", Color("b8a48a"))
@@ -5211,7 +5912,29 @@ func _plan_actions() -> void:
 	if owned.is_empty():
 		return
 	var equipped: Array = view.get("equipped_plans", [])
-	_label(actions, "战前方案 · 已采用 %d/3" % equipped.size(), GOLD, 17)
+	var large: bool = settings["大字"]
+	var highlight := _is_contact_plan_guide_active()
+	var host: Container = actions
+	if highlight:
+		var frame := PanelContainer.new()
+		frame.name = "PlanSection"
+		var style := _box("352616f2", "e5b363", 5, 9)
+		style.border_width_left = 4
+		frame.add_theme_stylebox_override("panel", style)
+		actions.add_child(frame)
+		var inner := VBoxContainer.new()
+		inner.add_theme_constant_override("separation", 6)
+		frame.add_child(inner)
+		host = inner
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 8)
+	host.add_child(head)
+	var title_lbl := _label(head, "战前方案 · 已采用 %d/3" % equipped.size(), GOLD, 17)
+	title_lbl.size_flags_horizontal = SIZE_EXPAND_FILL
+	if highlight:
+		var badge := _label(head, "◆ 推荐采用", Color("ffd682"), 14 if large else 12)
+		badge.autowrap_mode = TextServer.AUTOWRAP_OFF
+		badge.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	for plan in owned:
 		var enabled := equipped.has(plan.id)
 		var next := equipped.duplicate()
@@ -5221,11 +5944,99 @@ func _plan_actions() -> void:
 			next.append(plan.id)
 		if next.is_empty():
 			next.append("clear")
-		var title := ("撤下" if enabled else "采用") + " · " + str(plan.name)
-		_input_action(title, "plan", next, "", next.size() <= 3)
-		command_buttons["plan " + " ".join(next)].tooltip_text = plan.rule
+		var btn := _input_action("", "plan", next, "", next.size() <= 3, host)
+		_decorate_plan_card(btn, plan, enabled, large)
 	if equipped.size() > 1:
-		_input_action("撤下战前方案", "plan", ["clear"])
+		_input_action("撤下战前方案", "plan", ["clear"], "", true, host)
+
+
+func _decorate_plan_card(btn: Button, plan: Dictionary, enabled: bool, large: bool) -> void:
+	var plan_name := str(plan.get("name", ""))
+	var rule := str(plan.get("rule", "")).strip_edges()
+	btn.text = ""
+	btn.tooltip_text = plan_name if rule.is_empty() else "%s\n%s" % [plan_name, rule]
+	btn.size_flags_horizontal = SIZE_EXPAND_FILL
+	var normal := _plan_card_style(Color("3a2d20") if enabled else Color("1f1813"),
+		Color("c79e5c") if enabled else Color("544639"), 3 if enabled else 1)
+	var hover := _plan_card_style(Color("473626") if enabled else Color("2d231a"),
+		Color("e3bd7a") if enabled else Color("a8895e"), 3 if enabled else 1)
+	var pressed := _plan_card_style(Color("523e2a") if enabled else Color("36291e"),
+		Color("f0ce8c"), 3 if enabled else 1)
+	var disabled := _plan_card_style(Color("191410cc"), Color("3e342b"), 1)
+	var focus_box := StyleBoxFlat.new()
+	focus_box.draw_center = false
+	focus_box.border_color = Color("d9b376")
+	focus_box.set_border_width_all(2)
+	focus_box.set_corner_radius_all(4)
+	btn.add_theme_stylebox_override("normal", normal)
+	btn.add_theme_stylebox_override("hover", hover)
+	btn.add_theme_stylebox_override("pressed", pressed)
+	btn.add_theme_stylebox_override("hover_pressed", pressed)
+	btn.add_theme_stylebox_override("focus", focus_box)
+	btn.add_theme_stylebox_override("disabled", disabled)
+	var stack := VBoxContainer.new()
+	stack.mouse_filter = MOUSE_FILTER_IGNORE
+	stack.add_theme_constant_override("separation", 4)
+	btn.add_child(stack)
+	stack.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	stack.offset_left = 12.0
+	stack.offset_right = -10.0
+	stack.offset_top = 7.0
+	stack.offset_bottom = -7.0
+	var row := HBoxContainer.new()
+	row.mouse_filter = MOUSE_FILTER_IGNORE
+	row.add_theme_constant_override("separation", 8)
+	stack.add_child(row)
+	var name_lbl := Label.new()
+	name_lbl.mouse_filter = MOUSE_FILTER_IGNORE
+	name_lbl.size_flags_horizontal = SIZE_EXPAND_FILL
+	name_lbl.text = plan_name
+	name_lbl.add_theme_font_override("font", _field_title_font if _field_title_font != null else ui_font)
+	name_lbl.add_theme_font_size_override("font_size", 19 if large else 16)
+	name_lbl.add_theme_color_override("font_color", Color("f4e6ce") if enabled else Color("ddd0bc"))
+	row.add_child(name_lbl)
+	var pill := PanelContainer.new()
+	pill.mouse_filter = MOUSE_FILTER_IGNORE
+	pill.size_flags_vertical = SIZE_SHRINK_CENTER
+	var pill_box := StyleBoxFlat.new()
+	pill_box.bg_color = Color("c79e5c") if enabled else Color("2e261f")
+	pill_box.border_color = Color("e5c384") if enabled else Color("584a3d")
+	pill_box.set_border_width_all(1)
+	pill_box.set_corner_radius_all(4)
+	pill_box.content_margin_left = 7.0
+	pill_box.content_margin_right = 7.0
+	pill_box.content_margin_top = 1.0
+	pill_box.content_margin_bottom = 1.0
+	pill.add_theme_stylebox_override("panel", pill_box)
+	row.add_child(pill)
+	var state_lbl := Label.new()
+	state_lbl.mouse_filter = MOUSE_FILTER_IGNORE
+	state_lbl.text = "已采用" if enabled else "点击采用"
+	state_lbl.add_theme_font_override("font", ui_font)
+	state_lbl.add_theme_font_size_override("font_size", 14 if large else 12)
+	state_lbl.add_theme_color_override("font_color", Color("1d150e") if enabled else Color("a89b8b"))
+	pill.add_child(state_lbl)
+	var rule_lbl := Label.new()
+	rule_lbl.mouse_filter = MOUSE_FILTER_IGNORE
+	rule_lbl.text = rule
+	rule_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rule_lbl.add_theme_font_override("font", ui_font)
+	rule_lbl.add_theme_font_size_override("font_size", 15 if large else 13)
+	rule_lbl.add_theme_color_override("font_color", Color("d8c8ae") if enabled else Color("a89b89"))
+	rule_lbl.add_theme_constant_override("line_spacing", 2)
+	stack.add_child(rule_lbl)
+	var extra_lines := 1 if rule.length() > (18 if large else 24) else 0
+	btn.custom_minimum_size.y = (86.0 if large else 68.0) + float(extra_lines) * (20.0 if large else 17.0)
+
+
+static func _plan_card_style(fill: Color, border: Color, left_width: int) -> StyleBoxFlat:
+	var box := StyleBoxFlat.new()
+	box.bg_color = fill
+	box.border_color = border
+	box.set_border_width_all(1)
+	box.border_width_left = left_width
+	box.set_corner_radius_all(4)
+	return box
 
 
 func _ado_memory_actions(memory: Dictionary) -> void:
@@ -6030,6 +6841,9 @@ func _toggle_playback() -> void:
 	if not _can_toggle_playback():
 		return
 	_playback_running = not _playback_running
+	if _explore_guide_active_step == "battle-controls":
+		_explore_guide_battle_done = true
+		_present_battle_guide(true)
 	focus_key = "combat-playback"
 	command_buttons["combat-playback"].text = "暂停战斗 · 空格" if _playback_running else "继续战斗 · 空格"
 	command_buttons["step"].visible = not _playback_running
@@ -6039,7 +6853,7 @@ func _toggle_playback() -> void:
 
 func _schedule_battle() -> void:
 	if not _playback_running or not _can_toggle_playback() or client.busy \
-		or not _window_allows_playback():
+		or not _window_allows_playback() or _explore_guide_active_step == "battle-controls":
 		_battle_timer.stop()
 	elif _battle_timer.is_stopped():
 		var delay: Vector2 = BATTLE_DELAYS[_battle_pace]
@@ -6159,6 +6973,9 @@ func _inspect_battle_actor(id: String) -> void:
 	if not view.get("battle_memory", {}).is_empty() or not _combatants.has(id):
 		return
 	_battle_inspected = id
+	if _explore_guide_active_step == "battle-controls":
+		_explore_guide_battle_done = true
+		_present_battle_guide(true)
 	focus_key = "battle-unit-" + id
 	if _battle_log_open:
 		_battle_log_open = false
@@ -6879,6 +7696,8 @@ func _town_roster_zone(members: Array, home: bool, contact := false) -> void:
 	var zone := "home" if home else "party"
 	var panel := PanelContainer.new()
 	panel.name = "HomeRoster" if home else "PartyRoster"
+	if contact and not home:
+		_contact_party_panel = panel
 	panel.mouse_filter = MOUSE_FILTER_PASS
 	var large: bool = settings["大字"]
 	if members.is_empty():
@@ -6926,14 +7745,65 @@ func _town_roster_zone(members: Array, home: bool, contact := false) -> void:
 		scroll.get_v_scroll_bar().theme_type_variation = &"FieldScroll"
 		scroll.set_drag_forwarding(Callable(), can_drop, drop)
 		contents.add_child(scroll)
-		cards_parent = scroll
+		var list := VBoxContainer.new()
+		list.mouse_filter = MOUSE_FILTER_IGNORE
+		list.size_flags_horizontal = SIZE_EXPAND_FILL
+		list.add_theme_constant_override("separation", 6)
+		scroll.add_child(list)
+		cards_parent = list
+	if home:
+		_add_roster_grid(cards_parent, members, home, zone, can_drop, drop)
+	else:
+		var deployed_members: Array = []
+		var reserve_members: Array = []
+		for member: Dictionary in members:
+			if bool(member.get("deployed", false)):
+				deployed_members.append(member)
+			else:
+				reserve_members.append(member)
+		_add_roster_group_header(cards_parent, "已上阵 (%d)" % deployed_members.size(), true, large)
+		if deployed_members.is_empty():
+			_label(cards_parent, "暂无上阵队员（可将下方队员拖至棋盘）", MUTED, 13 if large else 12)
+		else:
+			_add_roster_grid(cards_parent, deployed_members, false, zone, can_drop, drop)
+		_add_roster_group_header(cards_parent, "预备队员 (%d)" % reserve_members.size(), false, large)
+		if reserve_members.is_empty():
+			_label(cards_parent, "全部随队队员均已上阵", Color("8a7e70"), 13 if large else 12)
+		else:
+			_add_roster_grid(cards_parent, reserve_members, false, zone, can_drop, drop)
+
+
+func _add_roster_group_header(parent: Container, text: String, deployed_group: bool, large: bool) -> void:
+	var bar := HBoxContainer.new()
+	bar.mouse_filter = MOUSE_FILTER_IGNORE
+	bar.add_theme_constant_override("separation", 7)
+	parent.add_child(bar)
+	var dot := ColorRect.new()
+	dot.mouse_filter = MOUSE_FILTER_IGNORE
+	dot.custom_minimum_size = Vector2(4.0, 12.0 if large else 10.0)
+	dot.size_flags_vertical = SIZE_SHRINK_CENTER
+	dot.color = Color("c79e5c") if deployed_group else Color("5c5044")
+	bar.add_child(dot)
+	var lbl := _label(bar, text, Color("e6cb99") if deployed_group else Color("9a8c7b"), 14 if large else 12)
+	lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	var rule := ColorRect.new()
+	rule.mouse_filter = MOUSE_FILTER_IGNORE
+	rule.custom_minimum_size.y = 1.0
+	rule.size_flags_horizontal = SIZE_EXPAND_FILL
+	rule.size_flags_vertical = SIZE_SHRINK_CENTER
+	rule.color = Color("8c745366") if deployed_group else Color("4c403466")
+	bar.add_child(rule)
+
+
+func _add_roster_grid(parent: Container, members: Array, home: bool, zone: String, can_drop: Callable, drop: Callable) -> void:
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.mouse_filter = MOUSE_FILTER_IGNORE
 	grid.size_flags_horizontal = SIZE_EXPAND_FILL
 	grid.add_theme_constant_override("h_separation", 8)
 	grid.add_theme_constant_override("v_separation", 6)
-	cards_parent.add_child(grid)
+	parent.add_child(grid)
 	for member: Dictionary in members:
 		var id: String = member.instance_id
 		var unit_name := _name(member)

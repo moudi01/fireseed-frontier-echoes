@@ -1,6 +1,7 @@
 extends CanvasLayer
 
 signal next_requested
+signal skip_requested
 
 const SPOTLIGHT_SHADER := preload("res://town_spotlight.gdshader")
 const TextFinish := preload("res://town_text.gd")
@@ -14,9 +15,17 @@ class PointerGate extends Control:
 	signal blocked_press
 
 	var opening := Rect2()
+	var extra_openings: Array[Rect2] = []
 
 	func _has_point(point: Vector2) -> bool:
-		return Rect2(Vector2.ZERO, size).has_point(point) and not opening.has_point(point)
+		if not Rect2(Vector2.ZERO, size).has_point(point):
+			return false
+		if opening.has_point(point):
+			return false
+		for rect: Rect2 in extra_openings:
+			if rect.has_point(point):
+				return false
+		return true
 
 	func _gui_input(event: InputEvent) -> void:
 		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
@@ -27,6 +36,7 @@ class PointerGate extends Control:
 
 
 var next_button: Button
+var skip_button: Button
 
 var _root: Control
 var _gate: PointerGate
@@ -118,11 +128,24 @@ func compose(serif: Font) -> void:
 	next_button.add_theme_stylebox_override("disabled", _button_face(Color("211914"), Color("564437")))
 	next_button.pressed.connect(func() -> void: next_requested.emit())
 	_dialogue.add_child(next_button)
+	skip_button = Button.new()
+	skip_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	skip_button.add_theme_font_override("font", _serif)
+	skip_button.add_theme_color_override("font_color", Color("c9b79f"))
+	skip_button.add_theme_color_override("font_hover_color", Color("fff0ce"))
+	skip_button.add_theme_color_override("font_pressed_color", Color("fff0ce"))
+	skip_button.add_theme_stylebox_override("normal", _button_face(Color("1e1611e6"), Color("6c5640")))
+	skip_button.add_theme_stylebox_override("hover", _button_face(Color("322419"), GOLD))
+	skip_button.add_theme_stylebox_override("pressed", _button_face(Color("422c1f"), GOLD))
+	skip_button.pressed.connect(func() -> void: skip_requested.emit())
+	skip_button.hide()
+	_dialogue.add_child(skip_button)
 	TextFinish.apply(_prompt, _serif)
 	TextFinish.apply(_dialogue, _serif)
 	_root.resized.connect(_resize)
 	_root.hide()
 	set_continue("", false)
+	set_skip("")
 	set_process(false)
 
 
@@ -137,6 +160,7 @@ func present(step: String, target: Control, copy: String, speaker: String, reduc
 		_halo_box = Rect2()
 		_pulse_left = 0.0
 		_gate.opening = Rect2()
+		_gate.extra_openings.clear()
 		_root.hide()
 		set_process(false)
 		return
@@ -154,7 +178,8 @@ func present(step: String, target: Control, copy: String, speaker: String, reduc
 	_step = step
 	_target = target
 	var world_target := step.ends_with("-building") or step == "commission-dialogue"
-	_shade_material.set_shader_parameter("shade_strength", 0.72 if world_target else 0.53)
+	var light_modal := step.begins_with("confirm-") or step == "commission-action" or step.begins_with("contact-deploy-")
+	_shade_material.set_shader_parameter("shade_strength", 0.68 if world_target else (0.38 if light_modal else 0.48))
 	_large = large
 	_reduced = reduced
 	_prompt.text = prompt
@@ -182,6 +207,19 @@ func set_continue(caption: String, available: bool) -> void:
 		_track(0.0)
 
 
+func set_skip(caption: String) -> void:
+	if _root == null:
+		compose(null)
+	var layout_changed := skip_button.text != caption or skip_button.visible != (not caption.is_empty())
+	skip_button.text = caption
+	skip_button.visible = not caption.is_empty()
+	skip_button.mouse_filter = Control.MOUSE_FILTER_STOP if skip_button.visible else Control.MOUSE_FILTER_IGNORE
+	if layout_changed:
+		_layout_dialogue()
+	if not _step.is_empty():
+		_track(0.0)
+
+
 func pulse() -> void:
 	if not _reduced and not _step.is_empty() and _halo_box.has_area():
 		_pulse_left = PULSE_TIME
@@ -199,7 +237,7 @@ func _resize() -> void:
 
 func _sync_continue() -> void:
 	next_button.disabled = not _allow_continue
-	var active := _allow_continue and _target == next_button
+	var active := _allow_continue and next_button.visible and (_target == next_button or skip_button.visible)
 	next_button.mouse_filter = Control.MOUSE_FILTER_STOP if active else Control.MOUSE_FILTER_IGNORE
 
 
@@ -216,11 +254,13 @@ func _track(delta: float) -> void:
 		_gate.opening = Rect2()
 		return
 
-	var ellipse := target_rect.size.y >= 72.0 and target_rect.size.x <= target_rect.size.y * 1.75
-	var destination := target_rect.grow(9.0)
+	var ellipse := _step.ends_with("-building")
+	var destination := target_rect.grow_individual(6.0, 4.0, 6.0, 4.0) if target_rect.size.y < 60.0 else target_rect.grow(6.0)
 	if ellipse:
 		var half := target_rect.size * 0.65 + Vector2(13.0, 13.0)
 		destination = Rect2(target_rect.get_center() - half, half * 2.0)
+	else:
+		destination = destination.intersection(Rect2(Vector2(4.0, 4.0), (_root.size - Vector2(8.0, 8.0)).max(Vector2.ZERO)))
 	_slide = minf(MOVE_TIME, _slide + delta)
 	var blend := smoothstep(0.0, MOVE_TIME, _slide)
 	_box = Rect2(_start_box.position.lerp(destination.position, blend), _start_box.size.lerp(destination.size, blend))
@@ -238,6 +278,11 @@ func _track(delta: float) -> void:
 	var half_size := _box.size * 0.5 * scale
 	_halo_box = Rect2(_box.get_center() - half_size, half_size * 2.0)
 	_gate.opening = target_rect.intersection(_halo_box) if _target != next_button or _allow_continue else Rect2()
+	_gate.extra_openings.clear()
+	if next_button.visible and _allow_continue:
+		_gate.extra_openings.append(Rect2(next_button.position, next_button.size))
+	if skip_button.visible:
+		_gate.extra_openings.append(Rect2(skip_button.position, skip_button.size))
 	var ring_surface := _halo_box.grow(20.0)
 	_place(_rim, ring_surface)
 	_set_hole(_shade_material, _halo_box.get_center(), half_size)
@@ -276,19 +321,31 @@ func _layout_dialogue() -> void:
 	var speaker_px := 28 if _large else 24
 	var body_px := 29 if _large else 24
 	var button_px := 22 if _large else 18
-	var body_width := minf(950.0, view.x - minf(94.0, view.x * 0.15))
-	body_width = minf(body_width, maxf(view.x * 0.68, view.x - 140.0) if view.x < 850.0 else view.x * 0.66)
-	var body_left := (view.x - body_width) * 0.5
+	var right_dock_step := _step in ["recommend", "depart", "contact-deploy-4a", "contact-deploy-4b"]
+	var zone_width := (view.x * 0.58) if right_dock_step else view.x
+	var body_width := minf(950.0, zone_width - minf(94.0, zone_width * 0.15))
+	if right_dock_step:
+		body_width = maxf(260.0, zone_width - 72.0)
+	else:
+		body_width = minf(body_width, maxf(view.x * 0.68, view.x - 140.0) if view.x < 850.0 else view.x * 0.66)
+	var body_left := 42.0 if right_dock_step else (view.x - body_width) * 0.5
 	_speaker.add_theme_font_size_override("font_size", speaker_px)
 	_copy.add_theme_font_size_override("font_size", body_px)
 	next_button.add_theme_font_size_override("font_size", button_px)
+	skip_button.add_theme_font_size_override("font_size", maxi(14, button_px - 2))
 	var button_height := 46.0 if _large else 42.0
 	var button_width := maxf(122.0, next_button.get_minimum_size().x)
 	var bottom := view.y - 20.0
-	_place(next_button, Rect2(view.x - button_width - minf(74.0, view.x * 0.058), bottom - button_height,
-		button_width, button_height))
+	var right_margin := 24.0 if right_dock_step else minf(74.0, view.x * 0.058)
+	var next_x := zone_width - button_width - right_margin
+	_place(next_button, Rect2(next_x, bottom - button_height, button_width, button_height))
+	if skip_button.visible:
+		var skip_w := maxf(110.0, skip_button.get_minimum_size().x)
+		var skip_x := (next_x - skip_w - 12.0) if next_button.visible else (zone_width - skip_w - right_margin)
+		_place(skip_button, Rect2(skip_x, bottom - button_height, skip_w, button_height))
 	# The button has its own reserved row, including when no caption is present.
-	var body_bottom := bottom - button_height - 32.0
+	var has_controls := next_button.visible or skip_button.visible
+	var body_bottom := bottom - ((button_height + 24.0) if has_controls else 18.0)
 	var wrapped := _serif.get_multiline_string_size(_copy.text, HORIZONTAL_ALIGNMENT_LEFT, body_width,
 		body_px, -1, TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE).y
 	var body_height := maxf(ceilf(wrapped) + 4.0, float(body_px) + 6.0) if has_copy else 0.0
@@ -298,7 +355,7 @@ func _layout_dialogue() -> void:
 	_speaker_mark = Vector2(body_left - 17.0, speaker_top + speaker_height * 0.5)
 	_rule_y = speaker_top - 14.0
 	var shade_top := maxf(0.0, _rule_y - 37.0) if has_dialogue else bottom - button_height - 18.0
-	_place(_backdrop, Rect2(0.0, shade_top, view.x, view.y - shade_top))
+	_place(_backdrop, Rect2(0.0, shade_top, zone_width, view.y - shade_top))
 	_place(_speaker, Rect2(body_left, speaker_top, body_width, speaker_height))
 	_place(_copy, Rect2(body_left, body_top, body_width, body_height))
 	_dialogue.queue_redraw()
@@ -310,10 +367,21 @@ func _layout_arrow(drift: float) -> void:
 	var half := _halo_box.size * 0.5
 	var side := 1.0 if center.x < view.x * 0.55 else -1.0
 	var height := -1.0 if _halo_box.position.y > 96.0 else 1.0
+	if _step.begins_with("confirm-"):
+		side = 1.0
+		height = 1.0
+	elif _step == "contact-deploy-4a":
+		side = -1.0
+		height = -1.0
 	var corner := Vector2(0.72, 0.72).lerp(Vector2(0.91, 1.0), 1.0 - _shape)
-	_arrow_tip = center + half * corner * Vector2(side, height) + Vector2(3.0 * side, drift)
+	if _step == "contact-deploy-4a":
+		_arrow_tip = Vector2(_halo_box.position.x - 4.0, _halo_box.position.y + minf(56.0, half.y)) + Vector2(0.0, drift)
+	elif _step.begins_with("confirm-"):
+		_arrow_tip = Vector2(center.x, _halo_box.end.y + 4.0 + drift)
+	else:
+		_arrow_tip = center + half * corner * Vector2(side, height) + Vector2(3.0 * side, drift)
 	var span := 101.0 if _shape > 0.5 else 66.0
-	_arrow_start = _arrow_tip + Vector2(span * side, 53.0 * height)
+	_arrow_start = _arrow_tip + Vector2(span * side, (44.0 if _step.begins_with("confirm-") else 53.0) * height)
 	_arrow_start.x = clampf(_arrow_start.x, 18.0, maxf(18.0, view.x - 18.0))
 	var pixels := 28 if _large else 24
 	_prompt.add_theme_font_size_override("font_size", pixels)
@@ -337,7 +405,7 @@ func _draw_marks() -> void:
 	var aim := (_arrow_tip - _arrow_start).normalized()
 	var offset := aim.orthogonal()
 	var neck := _arrow_tip - aim * 20.0
-	var arch := Vector2(0.0, -19.0)
+	var arch := Vector2(0.0, 14.0 if _step.begins_with("confirm-") else -19.0)
 	var first := _arrow_start + (_arrow_tip - _arrow_start) * 0.30 + arch
 	var second := neck + (_arrow_start - neck) * 0.22 + arch * 0.35
 	var shaft := PackedVector2Array()
@@ -355,8 +423,10 @@ func _draw_marks() -> void:
 func _draw_dialogue() -> void:
 	if _copy.text.is_empty() and _speaker.text.is_empty():
 		return
-	var middle := _dialogue.size.x * 0.5
-	var length := minf(220.0, _dialogue.size.x * 0.17)
+	var right_dock_step := _step in ["recommend", "depart", "contact-deploy-4a", "contact-deploy-4b"]
+	var zone_width := (_dialogue.size.x * 0.58) if right_dock_step else _dialogue.size.x
+	var middle := zone_width * 0.5
+	var length := minf(220.0, zone_width * 0.32 if right_dock_step else _dialogue.size.x * 0.17)
 	var left := Vector2(middle - length, _rule_y)
 	var right := Vector2(middle + length, _rule_y)
 	var gem := Vector2(middle, _rule_y - 2.0)

@@ -175,7 +175,7 @@ func _layout() -> void:
 	_scroll.size = Vector2(column_width + 9.0, size.y * 0.902 - menu_y)
 	var gap := roundi((11.0 if _secondary else 16.0) * _unit)
 	actions.add_theme_constant_override("separation", gap)
-	_row_height = 50.0 * _unit if _secondary else minf(69.0 * _unit, floorf((_scroll.size.y - gap * 4 - 3.0) / 5.0))
+	_row_height = (58.0 if _large else 52.0) * _unit if _secondary else minf(69.0 * _unit, floorf((_scroll.size.y - gap * 4 - 3.0) / 5.0))
 	for child in actions.get_children():
 		if child is Button:
 			_size_button(child)
@@ -255,7 +255,9 @@ func style_button(entry: Button) -> void:
 	caption.text = entry.text
 	caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	caption.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	caption.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	caption.autowrap_mode = TextServer.AUTOWRAP_OFF
+	caption.clip_text = true
+	caption.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	caption.mouse_filter = MOUSE_FILTER_IGNORE
 	caption.add_theme_font_override("font", _serif if not _secondary else get_theme_default_font())
 	face.add_child(caption)
