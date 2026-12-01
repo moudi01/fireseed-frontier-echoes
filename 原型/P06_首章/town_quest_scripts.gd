@@ -1,6 +1,7 @@
 extends RefCounted
 
 const AdoStory := preload("res://ado_story.gd")
+const SevStory := preload("res://sev_story.gd")
 const ChapterCopy := preload("res://first_chapter_copy.gd")
 const IDS := ["MG01", "MG02", "MG03", "MG04"]
 const STAGES := ["record", "witness", "collect"]
@@ -23,14 +24,14 @@ const QUESTS := {
 	"MG02": {
 		"title": "缝补红围巾 · 认领委托", "item": "缝补红围巾",
 		"steps": ["认领登记", "核对针脚", "缴料取回"],
-		"launch": ["前往秦姨处 ▸", "寻访受援镇民 ▸", "返回秦姨处 ▸"],
+		"launch": ["前往秦姨处 ▸", "核实围巾针脚 ▸", "选择取回方式 ▸"],
 		"action": ["查阅认领单", "核实证词", "取回红围巾"],
 		"scenes": [
 			["秦姨住处", "秦姨", "那条缝补过的红围巾有一张认领单，先找秦姨翻一翻。",
 				"认领单上有保管人的签名和缝补的顺序。你沿边看，这些针脚都对得上。"],
-			["秦姨住处", "受援镇民", "把认领单带上，请那位曾经受援的镇民亲眼认一认。",
+			["秦姨住处", "秦姨", "把旧衣认领单带上，请秦姨认一认围巾的针脚。",
 				"这道针脚是后来补的，我认得。来，把这几处跟认领单逐项对上。"],
-			["秦姨住处", "秦姨", "镇民已经认过针脚，现在可以回秦姨那里取原物。",
+			["秦姨住处", "秦姨", "秦姨已核实针脚，可以托她代领，也可以到旧织坊取回。",
 				"单子和针脚都核过了。交%s，就可以领走这条围巾。"],
 		],
 	},
@@ -93,8 +94,8 @@ static func collection_text(entry: Dictionary, quest_id: String) -> String:
 		return "已取回原物 · 已入任务物品"
 	var fee: Dictionary = {"copper": receipt.copper} if quest_id == "MG01" else receipt.get("paid", {})
 	var verb := "修缮取回" if quest_id == "MG01" else "取回"
-	if quest_id == "MG01" and receipt.get("source") == "field":
-		return "第 %d 日从旧岗亭取回 · 定位时已付 %s" % [int(receipt.day), cost_text(fee)]
+	if receipt.get("source") == "field":
+		return "第 %d 日从%s取回 · 定位时已付 %s" % [int(receipt.day), entry.field.site_name, cost_text(fee)]
 	return "第 %d 日%s%s" % [int(receipt.day), verb, " · 支付 " + cost_text(fee) if not fee.is_empty() else ""]
 
 
@@ -113,28 +114,34 @@ static func build_scene(quest_id: String, stage: String, view: Dictionary, repla
 		for past: String in ["record", "witness"]:
 			if not str(entry.get(past, "")).is_empty():
 				lines.append_array(_stage_lines(quest_id, past, entry, archived))
-		if quest_id == "MG01" and entry.get("collection", {}).get("source") == "field":
-			lines.append(_line("断誓堡垒 · 旧岗亭", "沈砚", "寄存柜已经空了。" + collection_text(entry, quest_id) + "，铜哨已收进任务物品。"))
+		if entry.get("collection", {}).get("source") == "field":
+			var text := "缝补红围巾已经取走，旧织坊的柜子空了。" if quest_id == "MG02" else "寄存柜已经空了。铜哨已收进任务物品。"
+			lines.append(_line(entry.field.region_name + " · " + entry.field.site_name, "沈砚", text + collection_text(entry, quest_id)))
 		elif stage == "done" and not entry.get("collection", {}).is_empty():
 			lines.append_array(_stage_lines(quest_id, "collect", entry, archived))
 			lines.append_array(_handoff(quest_id, archived))
 			if quest_id == "MG01":
 				lines.append(_line("断誓堡垒 · 旧岗亭", "沈砚", "寄存柜已经空了。修钟匠代领的那枚铜哨，已经交到我们手里。"))
+			elif quest_id == "MG02":
+				lines.append(_line("回声林海 · 旧织坊", "沈砚", "缝补红围巾已经取走，旧织坊的柜子空了。"))
 		else:
 			var text: String = entry.get("field_location", "这件原物已登记为现场自取。")
 			if stage == "done":
 				text = "这件原物已经从现场取回，记入了任务物品。"
 			lines.append(_line("暮汀 · 旧档案", "沈砚", text))
-	elif quest_id == "MG01" and stage == "field":
+	elif quest_id in ["MG01", "MG02"] and stage == "field":
 		var field: Dictionary = entry.field
 		var registration: Dictionary = field.registration
-		lines.append(_line("暮汀 · 修钟匠铺", "修钟匠", "%s 第 %d 日已付 %d 铜，柜号给你留着。" % [
-			field.statement, int(registration.day), int(registration.copper)]))
+		var home: Array = script.scenes[2]
+		var site: String = field.region_name + " · " + field.site_name
+		var fee := {"copper": registration.copper} if quest_id == "MG01" else {"fiber": registration.fiber}
+		lines.append(_line("暮汀 · " + str(home[0]), home[1], "%s 第 %d 日已付 %s，柜号给你留着。" % [
+			field.statement, int(registration.day), cost_text(fee)]))
 		if not field.last_attempt.is_empty():
-			lines.append(_line("暮汀 · 修钟匠铺", "沈砚", "上次调查未取到铜哨。原物仍在同一柜格，重试无需再付定位费。"))
-		lines.append(_line("断誓堡垒 · 旧岗亭", "沈砚", AdoStory.UI["TIP.WHISTLE_FIELD"]))
-		lines.append(_line("断誓堡垒 · 旧岗亭", "沈砚", _investigation_quote(field.quote)))
-		choices.append(_choice("带队前往旧岗亭", "recover", ["start", "MG01", "CONFIRM"], true, field.start_blocker))
+			lines.append(_line(site, "沈砚", "上次调查未取到%s。原物仍在同一柜格，重试无需再付定位费。" % script.item))
+		lines.append(_line(site, "沈砚", AdoStory.UI["TIP.WHISTLE_FIELD"] if quest_id == "MG01" else SevStory.UI["TIP.SCARF_FIELD"]))
+		lines.append(_line(site, "沈砚", _investigation_quote(field.quote, script.item)))
+		choices.append(_choice("带队前往" + str(field.site_name), "recover", ["start", quest_id, "CONFIRM"], true, field.start_blocker))
 		choices.append(_choice("暂且搁置"))
 	elif stage in STAGES:
 		lines = _stage_lines(quest_id, stage, entry, archived)
@@ -156,21 +163,22 @@ static func build_scene(quest_id: String, stage: String, view: Dictionary, repla
 				hint = "还缺 " + short_text
 			after_lines = _handoff(quest_id, archived)
 		choices.append(_choice(label, "quest", args, true, hint))
-		if quest_id == "MG01" and stage == "collect":
-			choices[0].label = AdoStory.UI["BTN.WHISTLE_CLAIM"] % int(entry.price) + " · 城镇代领"
+		if quest_id in ["MG01", "MG02"] and stage == "collect":
+			choices[0].label = AdoStory.UI["BTN.WHISTLE_CLAIM"] % int(entry.price) + " · 城镇代领" if quest_id == "MG01" else SevStory.UI["BTN.SCARF_CLAIM"] + " · " + cost_text(cost(quest_id, entry))
 			var field: Dictionary = entry.field
-			lines.append(_line("暮汀 · 修钟匠铺", "修钟匠", field.statement + "\n" + _investigation_quote(field.quote)))
-			choices.append(_choice("现场自取 · 付 %s 锁定旧岗亭" % cost_text(cost(quest_id, entry)), "clue",
-				["locate", "MG01", "CONFIRM"], false, field.locate_blocker))
+			var home: Array = script.scenes[2]
+			lines.append(_line("暮汀 · " + str(home[0]), home[1], field.statement + "\n" + _investigation_quote(field.quote, script.item)))
+			choices.append(_choice("现场自取 · 付 %s 锁定%s" % [cost_text(cost(quest_id, entry)), field.site_name], "clue",
+				["locate", quest_id, "CONFIRM"], false, field.locate_blocker))
 		choices.append(_choice("暂且搁置"))
 	else:
 		return {}
 	return {"title": script.title, "lines": lines, "choices": choices, "after_lines": after_lines}
 
 
-static func _investigation_quote(quote: Dictionary) -> String:
-	return "出发需 %d 份补给，调查 %d 战、%d 个行动日，预计第 %d 日归城结算。胜利带回铜哨，撤退或败战可再来。" % [
-		int(quote.supply), int(quote.battles), int(quote.days), int(quote.settles_on)]
+static func _investigation_quote(quote: Dictionary, item: String) -> String:
+	return "出发需 %d 份补给，调查 %d 战、%d 个行动日，预计第 %d 日归城结算。胜利带回%s，撤退或败战可再来。" % [
+		int(quote.supply), int(quote.battles), int(quote.days), int(quote.settles_on), item]
 
 
 static func _stage_lines(quest_id: String, stage: String, entry: Dictionary, archived: bool) -> Array[Dictionary]:
@@ -190,6 +198,8 @@ static func _stage_lines(quest_id: String, stage: String, entry: Dictionary, arc
 	if quest_id == "MG01" and stage in ["record", "collect"]:
 		var quote := ChapterCopy.CLOCKMAKER_NO_TESTIMONY if stage == "record" else ChapterCopy.CLOCKMAKER_VERIFIED
 		lines.append(_line(location, speaker, _clockmaker_quote(quote, archived)))
+	if quest_id == "MG02" and stage == "record":
+		lines.append(_line(location, speaker, "赛芙那丫头嫌林子里风硬，围巾挂破了三次都是我替她补的。最后一次寄存在回声林海的旧织坊里，说等探完路自己来取——结果这一等，针脚都快落灰了。"))
 	lines.append(_line(location, speaker, text))
 	return lines
 

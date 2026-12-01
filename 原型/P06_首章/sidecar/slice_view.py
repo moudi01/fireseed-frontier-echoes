@@ -162,8 +162,8 @@ FIXED_ACTIONS = {
                *REGIONAL_FORTUNE_CHOICES},
     'agla': {('craft', 'CONFIRM')},
     'research': {('analyze', 'CONFIRM'), ('test', 'CONFIRM'), ('deliver', 'CONFIRM')},
-    'clue': {('locate', 'MG01', 'CONFIRM')},
-    'recover': {('start', 'MG01', 'CONFIRM')},
+    'clue': {('locate', uid, 'CONFIRM') for uid in ('MG01', 'MG02')},
+    'recover': {('start', uid, 'CONFIRM') for uid in ('MG01', 'MG02')},
     **{command: {request[1:] for request in PROTECTION_REQUESTS if request[0] == command}
        for command in ('event', 'case', 'water', 'medicine')},
     'route': {(route,) for route in ORDINARY_ROUTES},
@@ -1461,7 +1461,7 @@ def memory_reply(game, battle):
     if event.get('type') != 'boss_memory_choice' or event['boss'] not in HUNT_GENERALS:
         return {}
     if event['choice'] == 'skip':
-        return {'id': event['window'], 'skipped': True} if event['boss'] == 'MG01' else {}
+        return {'id': event['window'], 'skipped': True} if event['boss'] in ('MG01', 'MG02') else {}
     actor = memory_actor(battle, event['boss'])
     card = next(row for row in actor['awakening']['dialogue_windows'] if row['window_id'] == event['window'])
     speaker = hunt_general(game, event['boss'])['human_name']
@@ -2157,33 +2157,40 @@ def skill_book_view(game):
     return {'stock': stock, 'catalog': {key: book_info(key) for key in known}, 'members': rows}
 
 
-def whistle_recovery_attempt(game, attempt):
-    if not attempt or attempt.get('target') != 'MG01':
+FIELD_SITES = {'MG01': '旧岗亭', 'MG02': '旧织坊'}
+
+
+def original_recovery_attempt(game, attempt):
+    if not attempt or attempt.get('target') not in FIELD_SITES:
         return {}
     anchor = attempt['anchor']
     battles = attempt['battles']
-    return {'state': 'settled' if attempt.get('settlement_id') else 'battle',
+    return {'target': attempt['target'], 'state': 'settled' if attempt.get('settlement_id') else 'battle',
             'region_id': anchor['region'], 'region_name': game.cat.regions[anchor['region']]['name'],
-            'site_id': anchor['site'], 'site_name': '旧岗亭',
+            'site_id': anchor['site'], 'site_name': FIELD_SITES[attempt['target']],
             'started_day': attempt['started_day'], 'settles_on': attempt['settles_on'],
             'supply_paid': attempt['paid_supply'], 'result': attempt.get('result'),
             'battle_result': battles[-1]['result'] if battles else None,
             'recovered': attempt['original_won'], 'settlement_id': attempt.get('settlement_id')}
 
 
-def whistle_field_view(game, target, collected, price):
+def original_field_view(game, uid, target, collected, price):
     import clues
     import recovery
 
     state = game.s
     bank = state['bank']
+    site = FIELD_SITES[uid]
+    currency = 'copper' if uid == 'MG01' else 'fiber'
     if collected:
-        locate_blocker = '裂口铜哨已取回。'
+        locate_blocker = '裂口铜哨已取回。' if uid == 'MG01' else '缝补红围巾已取回。'
     elif target:
-        locate_blocker = '已支付原委托费用，并锁定旧岗亭。'
+        locate_blocker = f'已支付原委托费用，并锁定{site}。'
     elif state['debug_tainted']:
         locate_blocker = '本存档无法办理正式原物委托。'
-    elif bank['copper'] < price:
+    elif uid == 'MG02' and state['warehouse'].get('fiber', 0) < price:
+        locate_blocker = f'木纤不足（需{price}木纤，当前{state["warehouse"].get("fiber", 0)}）。'
+    elif uid == 'MG01' and bank['copper'] < price:
         locate_blocker = f'铜币不足（需{price}铜，当前{bank["copper"]}）。'
     else:
         locate_blocker = ''
@@ -2193,7 +2200,7 @@ def whistle_field_view(game, target, collected, price):
     if collected:
         start_blocker = locate_blocker
     else:
-        plan = recovery.plan(game, 'MG01') if target else None
+        plan = recovery.plan(game, uid) if target else None
         supply = plan['recovery_supply'] if plan else recovery.recovery_cost(game)
         quote = {'supply': supply, 'settles_on': plan['settles_on'] if plan else state['day'] + 1,
                  'battles': 1, 'days': 1}
@@ -2207,15 +2214,15 @@ def whistle_field_view(game, target, collected, price):
     if state['campaign']['remembrance']:
         locate_blocker = start_blocker = '请先完成或关闭当前追忆。'
 
-    region = target['anchor']['region'] if target else hunt_general(game, 'MG01')['region_id']
+    region = target['anchor']['region'] if target else hunt_general(game, uid)['region_id']
     last_attempt = next((row for row in reversed(state['original_recovery']['attempts'])
-                         if row['target'] == 'MG01'), None)
-    return {'region_id': region, 'region_name': game.cat.regions[region]['name'], 'site_name': '旧岗亭',
-            'statement': clues.field_source('MG01')['statement'],
+                         if row['target'] == uid), None)
+    return {'region_id': region, 'region_name': game.cat.regions[region]['name'], 'site_name': site,
+            'statement': clues.field_source(uid)['statement'],
             'can_locate': not locate_blocker, 'locate_blocker': locate_blocker,
-            'registration': {'day': target['registered_day'], 'copper': target['paid']['copper']} if target else {},
+            'registration': {'day': target['registered_day'], currency: target['paid'][currency]} if target else {},
             'quote': quote, 'can_start': not start_blocker, 'start_blocker': start_blocker,
-            'last_attempt': whistle_recovery_attempt(game, last_attempt)}
+            'last_attempt': original_recovery_attempt(game, last_attempt)}
 
 
 def whistle_view(game):
@@ -2239,7 +2246,7 @@ def whistle_view(game):
     collected = ({'day': collect['day'], 'copper': collect['paid']['copper'],
                   'source': 'field' if target and target['status'] == 'RECOVERED' else 'town'}
                  if stage == 'done' and collect else {})
-    field = whistle_field_view(game, target, stage == 'done', quest['cost']['copper']) if 'witness' in receipts else {}
+    field = original_field_view(game, 'MG01', target, stage == 'done', quest['cost']['copper']) if 'witness' in receipts else {}
     witness = receipts.get('witness', {}).get('text', '')
     if witness and 'ST-104' not in campaign['facts']:
         witness = WHISTLE_WITNESS_UNNAMED
@@ -2257,20 +2264,24 @@ def scarf_view(game):
     if quest['gate'] not in campaign['facts']:
         return {}
     receipts = campaign['quests'].get('MG02', {})
+    target = state['original_recovery']['targets'].get('MG02')
     if 'OBS-MG02' in campaign['task_items']:
         stage = 'done'
-    elif 'MG02' in state['original_recovery']['targets']:
+    elif target:
         stage = 'field'
     elif 'witness' in receipts:
         stage = 'collect'
     else:
         stage = 'witness' if 'record' in receipts else 'record'
     price = quest['cost']['fiber']
+    collect = receipts.get('collect', {})
+    collected = dict(collect, source='field' if target and target['status'] == 'RECOVERED' else 'town') if collect else {}
+    field = original_field_view(game, 'MG02', target, stage == 'done', price) if 'witness' in receipts else {}
     return {'stage': stage, 'name': quest['item'], 'price': price,
             'short': max(0, price - state['warehouse'].get('fiber', 0)),
             'record': receipts.get('record', {}).get('text', ''),
             'witness': receipts.get('witness', {}).get('text', ''),
-            'collection': receipts.get('collect', {})}
+            'collection': collected, 'field': field}
 
 
 def later_evidence_view(game):
@@ -2477,7 +2488,7 @@ def make_view(game, ledger, primary, committed_save_version=None):
         board_id = 'OPEN'
     summary = settlement_view(game, state.get('summary'))
     recovery_data = state['original_recovery']
-    whistle_recovery = whistle_recovery_attempt(
+    original_recovery = original_recovery_attempt(
         game, recovery_data['active'] or (summary or {}).get('original_recovery'))
     cap = (state.get('manifest') or {}).get('caps', {}).get('gear_claims', 0)
     offers = trip.get('gear_offers', []) if 'G' in route.get('cleared', []) else []
@@ -2514,6 +2525,7 @@ def make_view(game, ledger, primary, committed_save_version=None):
             'tutorial_area': active and state['mission'] == 'TUTORIAL',
             'tutorial_return': state['mission'] == 'TUTORIAL',
             'ado_expedition': state['route'] == 'HUNT-MG01' and state['phase'] != 'TOWN',
+            'memory_expedition': state['route'][5:] if state['route'] in ('HUNT-MG01', 'HUNT-MG02') and state['phase'] != 'TOWN' else '',
             'hunts': [hunt for hunt in hunts.values() if hunt],
             'hunt': hunts['MG01'], 'sev_hunt': hunts['MG02'], 'finale': finale,
             'rescue': rescue_view(game) if state['capture_batches'] else {},
@@ -2539,7 +2551,8 @@ def make_view(game, ledger, primary, committed_save_version=None):
             'letter_thread': letter_thread_view(game),
             'chapter': chapter_view(game, commission) if town and 'ST-102' in facts else {},
             'whistle': whistle_view(game) if state['phase'] == 'TOWN' else {},
-            'whistle_recovery': whistle_recovery,
+            'original_investigation': original_recovery,
+            'whistle_recovery': original_recovery if original_recovery.get('target') == 'MG01' else {},
             'scarf': scarf_view(game) if town else {},
             'later_evidence': later_evidence_view(game) if town else {},
             'opening_lines': opening.get('lines', []),
@@ -2640,7 +2653,7 @@ def make_presentation(game, ledger, primary, *, battle_board=None, committed_sav
         board = {'battle_cells': battle['board_cells']}
         if battle['encounter_id'] in ('BATTLE-DEMON', 'BATTLE-ADMIN'):
             board['board_id'] = battle['board_id']
-    elif game.s['phase'] == 'BATTLE' and battle and slice_view['whistle_recovery'].get('state') == 'battle':
+    elif game.s['phase'] == 'BATTLE' and battle and slice_view['original_investigation'].get('state') == 'battle':
         if battle_board == battle['battle_id']:
             board = {'battle_board_ref': battle_board}
             del slice_view['town_board_cells'], slice_view['town_deploy_cells']
