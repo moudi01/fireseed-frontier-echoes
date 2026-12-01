@@ -1227,7 +1227,7 @@ def battle_view(game):
         boss_actor = by_id.get(event.get('target' if name == 'hero_interrupt' else 'actor'), {})
         cancel_cast = name in ('hero_interrupt', 'hero_stun_cancel')
         sev_event = boss_actor.get('kind') == 'MG02' and (
-            cancel_cast or (event.get('move') in SEV_MOVES and name in ('windup', 'release', 'boss_private_shield')))
+            cancel_cast or name == 'boss_phase' or (event.get('move') in SEV_MOVES and name in ('windup', 'release', 'skill_miss', 'boss_private_shield')))
         boss_kind = boss_actor.get('kind')
         general_event = boss_kind in GENERAL_CAST_MOVES and (
             cancel_cast or name == 'boss_phase'
@@ -1540,6 +1540,10 @@ def hunt_view(game, general_id, town_memory):
                memory=town_memory if town_memory.get('general_id') == general_id else {})
     if general_id == 'MG01':
         row['has_whistle'] = has_item
+    if general_id == 'MG02' and row['awakened']:
+        awakening = facts['MG02_AWAKENED']
+        row['bark_carving'] = {'day': awakening['day'],
+                               'source': awakening['evidence'].get('source', 'battle')}
     return row
 
 

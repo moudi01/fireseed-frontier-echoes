@@ -246,6 +246,7 @@ var _first_expedition_open := false
 var _first_expedition_scroll := 0
 var _archive_list_scroll := 0
 var _archive_record_id := ""
+var _clue_book_open := false
 var _archive_page: ArchivePage
 var remembrance_history_open := false
 var remembrance_history_general := "MG01"
@@ -4128,6 +4129,9 @@ func _town_actions() -> void:
 	if not recall.is_empty():
 		_memory_actions(recall, "remember")
 		return
+	if _clue_book_open and town_tab in ["tasks", "chapter"]:
+		_town_clue_book()
+		return
 	if town_tab == "tasks":
 		_town_task_overview()
 		return
@@ -4214,10 +4218,45 @@ func _uses_compact_town_roster() -> bool:
 	return _town_full_bleed and town_tab == "roster"
 
 
+func _toggle_clue_book() -> void:
+	_clue_book_open = not _clue_book_open
+	focus_key = "clue-book"
+	_render()
+	_action_scroll.set_deferred("scroll_vertical", 0)
+
+
+func _town_clue_book() -> void:
+	_label(actions, "线索册", GOLD, 24)
+	_button("返回当前任务" if town_tab == "tasks" else "返回旧档案", "clue-book", _toggle_clue_book)
+	for id: String in TownQuestScripts.IDS:
+		var entry := TownQuestScripts.evidence(id, view)
+		if entry.is_empty() or entry.get("stage") == "record":
+			continue
+		_town_rule(actions)
+		_label(actions, TownQuestScripts.QUESTS[id].item, GOLD, 17)
+		for key: String in ["record", "witness"]:
+			var words: String = entry.get(key, "")
+			if not words.is_empty():
+				_label(actions, words, INK, 16)
+		if entry.get("stage") == "done":
+			_label(actions, TownQuestScripts.collection_text(entry, id), MUTED, 16)
+		elif entry.get("stage") == "field":
+			_label(actions, "待取回 · " + str(entry.get("field", {}).get("site_name", "现场已定位")), MUTED, 16)
+	var carving: Dictionary = view.get("sev_hunt", {}).get("bark_carving", {})
+	if not carving.is_empty():
+		_town_rule(actions)
+		_label(actions, "树皮日期刻痕", GOLD, 18)
+		var source := "旧档案追忆" if carving.source == "remembrance" else "回声林海 · 林庭驻地"
+		_label(actions, "第 %d 日收录 · %s" % [int(carving.day), source], MUTED, 16)
+		_label(actions, SevStory.UI["CH2.TIP.BARK_CARVING"], INK, 16)
+
+
 func _town_task_overview() -> void:
 	_hide_town_tabs()
 	_town_prep_header.show()
 	_town_card_title("当前任务与委托", _town_prep_header)
+	if not view.get("scarf", {}).is_empty():
+		_button("查看线索册", "clue-book", _toggle_clue_book)
 	_label(actions, "主线目标", GOLD, 19)
 	var goal := _chapter_goal_text().trim_prefix("当前目标：")
 	if not goal.is_empty():
@@ -4623,6 +4662,7 @@ func _select_town_recruit(id: String) -> void:
 
 
 func _town_tab(tab: String, selection := "", section := "") -> void:
+	_clue_book_open = false
 	if tab != town_tab:
 		_soundscape.ui("tab")
 		_clear_town_notice()
@@ -4775,7 +4815,9 @@ func _chapter_actions() -> void:
 		if ado.get("reported", false) != sev.get("reported", false):
 			var progress := _chapter_missing_report(ado, "断誓堡垒") if sev.reported else _chapter_missing_report(sev, "回声林海")
 			_label(actions, progress, MUTED, 16)
-		if sev.get("awakened", false):
+		if not sev.is_empty():
+			_button("查看线索册", "clue-book", _toggle_clue_book)
+		if not sev.get("bark_carving", {}).is_empty():
 			_label(actions, SevStory.UI["CH2.TIP.BARK_CARVING"], INK, 16)
 		for hunt: Dictionary in view.get("hunts", []):
 			if hunt.defeated:
