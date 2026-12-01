@@ -132,12 +132,81 @@ def excluded_resource(path: str, release_clean: bool) -> bool:
             or (release_clean and INTERNAL_ONLY_SCRIPT.fullmatch(filename) is not None))
 
 
-def verify(exe: Path, release_clean: bool, list_paths: bool) -> dict:
+MEDIA_EXTENSIONS = {".ttf", ".otf", ".ttc", ".woff", ".woff2", ".glb", ".gltf", ".fbx", ".obj",
+                   ".png", ".jpg", ".jpeg", ".webp", ".svg", ".bmp", ".wav", ".ogg", ".mp3"}
+
+
+def verify_asset_sources(stream: BinaryIO, entries: dict[str, PckEntry], project: Path, notice: Path) -> int:
+    source_notice = Path(__file__).resolve().parents[1] / "发布维护/p06-asset-sources.txt"
+    canonical = source_notice.read_bytes()
+    if notice.read_bytes() != canonical:
+        raise PackageError("随包素材来源表与已登记版本不一致")
+    recorded = {}
+    for line in canonical.decode("utf-8").splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  (.+)", line)
+        if match:
+            digest, path = match.groups()
+            if path in recorded:
+                raise PackageError(f"素材来源表重复登记：{path}")
+            recorded[path] = digest
+
+    # Exported .import files identify the converted resources actually present in this PCK.
+    actual = {path.removesuffix(".import") for path in entries if path.endswith(".import")}
+    actual.update(path for path in entries if not path.endswith(".import") and
+                  (path.startswith("assets/") or path.endswith(".gdshader") or
+                   (not path.startswith(".godot/") and Path(path).suffix.lower() in MEDIA_EXTENSIONS)))
+    if actual != recorded.keys():
+        raise PackageError(f"素材来源表与 PCK 不符，未登记 {sorted(actual - recorded.keys())}，"
+                           f"未入包 {sorted(recorded.keys() - actual)}")
+    for path in sorted(actual):
+        source = project / path
+        with source.open("rb") as file:
+            if hashlib.file_digest(file, "sha256").hexdigest() != recorded[path]:
+                raise PackageError(f"素材源文件 SHA-256 不符：{path}")
+        imported = entries.get(path + ".import")
+        if imported is None:
+            entry = entries[path]
+            stream.seek(entry.offset)
+            if hashlib.sha256(read_exact(stream, entry.size)).hexdigest() != recorded[path]:
+                raise PackageError(f"直接发布资源与已登记原件不符：{path}")
+            continue
+        stream.seek(imported.offset)
+        # The Godot format permits multiline dictionaries. Only remap path assignments identify payloads.
+        mapping = read_exact(stream, imported.size).rstrip(b"\0").decode("utf-8")
+        targets = re.findall(r"^path(?:\.[\w.-]+)?=(.*)$", mapping, re.MULTILINE)
+        if not targets:
+            raise PackageError(f"素材没有导入目标：{path}")
+        with source.open("rb") as file:
+            source_md5 = hashlib.file_digest(file, "md5").hexdigest()
+        for value in targets:
+            try:
+                uri = json.loads(value)
+            except json.JSONDecodeError as error:
+                raise PackageError(f"素材导入映射无效：{path}") from error
+            if not isinstance(uri, str) or not uri.startswith("res://.godot/imported/"):
+                raise PackageError(f"素材导入路径无效：{path}")
+            target = uri.removeprefix("res://")
+            entry = entries.get(target)
+            if entry is None or entry.size == 0:
+                raise PackageError(f"包内缺少素材导入目标：{target}")
+            # Every PCK directory checksum has already been recomputed from the embedded bytes.
+            cache = project / target
+            if f'source_md5="{source_md5}"' not in cache.with_suffix(".md5").read_text().splitlines():
+                raise PackageError(f"导入缓存与素材源文件不符：{path}")
+            with cache.open("rb") as file:
+                if hashlib.file_digest(file, "md5").digest() != entry.md5:
+                    raise PackageError(f"包内导入目标与构建缓存不符：{target}")
+    return len(recorded)
+
+
+def verify(exe: Path, release_clean: bool, list_paths: bool, asset_project: Path | None = None) -> dict:
     metadata, _ = notice_payload()
     pck = embedded_pck(exe, metadata["p06_windows_template"])
     with exe.open("rb") as stream:
         entries = read_directory(stream, pck["offset"], pck["bytes"])
         verify_resource_hashes(stream, entries)
+        if asset_project is not None:
+            source_count = verify_asset_sources(stream, entries, asset_project, exe.parent / "licenses/p06-asset-sources.txt")
         project = entries.get("project.binary")
         if project is None or project.size == 0:
             raise PackageError("PCK 缺少 project.binary")
@@ -156,6 +225,8 @@ def verify(exe: Path, release_clean: bool, list_paths: bool) -> dict:
         "entries": len(entries),
         "pck_bytes": pck["bytes"],
     }
+    if asset_project is not None:
+        result["registered_asset_sources"] = source_count
     if list_paths:
         result["paths"] = sorted(entries)
     return result
@@ -166,9 +237,10 @@ def main() -> int:
     parser.add_argument("exe", type=Path, help="Path to the exported P06.exe")
     parser.add_argument("--release-clean", action="store_true", help="Check the public release contents")
     parser.add_argument("--list", action="store_true", help="Include all resource paths in the JSON output")
+    parser.add_argument("--asset-project", type=Path, help="Verify the package asset register against this source project")
     args = parser.parse_args()
     try:
-        print(json.dumps(verify(args.exe, args.release_clean, args.list), ensure_ascii=False, sort_keys=True))
+        print(json.dumps(verify(args.exe, args.release_clean, args.list, args.asset_project), ensure_ascii=False, sort_keys=True))
         return 0
     except (PackageError, OSError, UnicodeError, struct.error) as error:
         print(f"P06 PCK 校验失败：{error}", file=sys.stderr)

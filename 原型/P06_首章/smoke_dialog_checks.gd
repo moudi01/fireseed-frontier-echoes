@@ -73,6 +73,8 @@ static func _settings_dialog(smoke, reopening: bool) -> bool:
 			return _fail(smoke, "Releasing the slider did not persist zero volume")
 		if reset.disabled:
 			return _fail(smoke, "Restore Defaults stayed disabled with saved overrides")
+	if not await _license_reader(smoke):
+		return false
 	await _tap(smoke, KEY_ESCAPE)
 	if not await _settings_dismissed(smoke) or not _opening_line(app, 0):
 		return _fail(smoke, "Escape from settings did not return to the same opening line")
@@ -84,6 +86,39 @@ static func _settings_dialog(smoke, reopening: bool) -> bool:
 		"sound_effects": app.settings["音效"], "authority": authority,
 		"matched_first_process": reopening,
 	}
+	return true
+
+
+static func _license_reader(smoke) -> bool:
+	var app = smoke.app
+	var settings_file: String = app.data_dir.path_join("display.cfg")
+	var before := FileAccess.get_sha256(settings_file)
+	if not await _click(smoke, "settings-licenses"):
+		return false
+	var reader = app._settings_overlay._reader
+	if reader == null or not reader.visible or reader._body.editable:
+		return _fail(smoke, "The settings license button did not open a read-only reader")
+	var installed := OS.get_executable_path().get_base_dir()
+	var documents := 0
+	for index in reader.Documents.size():
+		reader._section.select(index)
+		reader._section.item_selected.emit(index)
+		var relative: String = reader.Documents[index][1]
+		var file := installed.path_join(relative)
+		if reader._location.text != relative or reader._body.text.is_empty():
+			return _fail(smoke, "Empty or misidentified license document: " + relative)
+		if FileAccess.file_exists(file):
+			var expected := FileAccess.get_file_as_string(file).replace("\r\n", "\n")
+			if reader._body.text != expected:
+				return _fail(smoke, "License reader does not match the installed file: " + relative)
+			documents += 1
+		elif not OS.has_feature("editor") or not reader._body.text.contains("未能读取随包文件"):
+			return _fail(smoke, "Missing license document: " + relative)
+	reader.get_ok_button().pressed.emit()
+	if not await smoke._wait_focus("settings-licenses") or reader.visible or not app.settings_open \
+			or FileAccess.get_sha256(settings_file) != before:
+		return _fail(smoke, "Leaving the license reader changed settings or lost keyboard focus")
+	smoke.side_checks["license_documents"] = documents
 	return true
 
 

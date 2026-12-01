@@ -76,7 +76,9 @@ if ($LASTEXITCODE -ne 0) { throw "Python runtime staging failed ($LASTEXITCODE)"
 $exe = Join-Path $staging 'P06.exe'
 & $toolchain --headless --path $project --log-file (Join-Path $logs 'export.log') --export-release $preset $exe
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Godot export failed ($LASTEXITCODE)" }
-& $python -X utf8 -B $pckTool $exe @pckOptions
+$assetNotices = New-Item -ItemType Directory -Path (Join-Path $staging 'licenses')
+Copy-Item -LiteralPath (Join-Path $workspace '发布维护/p06-asset-sources.txt') -Destination $assetNotices
+& $python -X utf8 -B $pckTool $exe @pckOptions --asset-project $project
 if ($LASTEXITCODE -ne 0) { throw "P06 PCK validation failed ($LASTEXITCODE)" }
 Copy-Item -LiteralPath (Join-Path $project 'sidecar/恢复存档.cmd') -Destination $staging
 & $python -X utf8 -B $licenseTool attach --output $staging

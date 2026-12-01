@@ -65,8 +65,9 @@ foreach ($part in $selected) {
     $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
         $reader = [IO.StreamReader]::new($zip.GetEntry('workflow-files.json').Open(), [Text.Encoding]::UTF8)
-        try { $rows = ConvertFrom-Json -InputObject $reader.ReadToEnd() } finally { $reader.Dispose() }
-        if ($rows.Count -ne $part.files -or $zip.Entries.Count -ne ($part.files+1)) { throw "Incomplete archive: $zipPath" }
+        # An object property preserves the outer array in both Windows PowerShell and PowerShell 7.
+        try { $rows = (ConvertFrom-Json -InputObject ('{"files":' + $reader.ReadToEnd() + '}')).files } finally { $reader.Dispose() }
+        if ($rows -isnot [array] -or $rows.Count -ne $part.files -or $zip.Entries.Count -ne ($part.files+1)) { throw "Incomplete archive: $zipPath" }
         if (!$VerifyOnly) {
             foreach ($row in $rows) {
                 $rel = [string]$row[0]

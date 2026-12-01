@@ -17,7 +17,7 @@ ROOT = TOOLS.parent
 # The embeddable Python used to build P06 omits the script directory from sys.path.
 sys.path.insert(0, str(TOOLS))
 from package_godot_licenses import PackageError, embedded_pck, notice_payload
-from verify_p06_pck import HASH_BLOCK_BYTES, excluded_resource, read_directory, verify_resource_hashes
+from verify_p06_pck import HASH_BLOCK_BYTES, excluded_resource, read_directory, verify_asset_sources, verify_resource_hashes
 
 
 class BoundedStream(io.BytesIO):
@@ -81,6 +81,28 @@ class PckVerificationTests(unittest.TestCase):
                 self.assertTrue(excluded_resource(path, release_clean=True))
                 self.assertFalse(excluded_resource(path, release_clean=False))
         self.assertFalse(excluded_resource("assets/smoke_cloud.png.import", release_clean=True))
+
+    def test_real_release_requires_matching_source_register(self) -> None:
+        if self.release_exe is None:
+            self.skipTest("Pass --release-exe to exercise a real Windows export")
+        metadata, _ = notice_payload()
+        pck = embedded_pck(self.release_exe, metadata["p06_windows_template"])
+        project = ROOT / "原型/P06_首章"
+        notice = self.release_exe.parent / "licenses/p06-asset-sources.txt"
+        with self.release_exe.open("rb") as stream:
+            entries = read_directory(stream, pck["offset"], pck["bytes"])
+            added = {**entries, "unlisted.ttf": entries["project.binary"]}
+            with self.assertRaisesRegex(PackageError, "未登记.*unlisted.ttf"):
+                verify_asset_sources(stream, added, project, notice)
+            missing = dict(entries)
+            del missing["assets/menu/frontier_keep_watch_detail.webp.import"]
+            with self.assertRaisesRegex(PackageError, "未入包.*frontier_keep_watch_detail"):
+                verify_asset_sources(stream, missing, project, notice)
+            with TemporaryDirectory() as folder:
+                damaged = Path(folder) / notice.name
+                damaged.write_bytes(b"partial notice")
+                with self.assertRaisesRegex(PackageError, "来源表"):
+                    verify_asset_sources(stream, entries, project, damaged)
 
     def test_real_release_rejects_corrupt_script_and_asset(self) -> None:
         if self.release_exe is None:

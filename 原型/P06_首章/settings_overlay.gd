@@ -10,6 +10,7 @@ signal return_menu_requested
 signal replay_requested
 
 const BackdropShader := preload("res://settings_backdrop.gdshader")
+const LicenseReader := preload("res://license_reader.gd")
 const DesignSize := Vector2(1376.0, 768.0)
 const OpenSeconds := 0.25
 const CloseSeconds := 0.15
@@ -20,8 +21,8 @@ const TrackEnd := 1003.0
 const TrackGrabberWidth := 28
 const Rows := ["volume", "音效", "音乐", "静音", "大字", "低动态", "战斗数字"]
 const RowCenters := [231.0, 283.0, 336.0, 388.0, 490.0, 542.0, 595.0]
-const Footer := ["settings-reset", "settings-back", "return-menu", "opening-replay"]
-const FooterText := ["恢复默认", "返回", "返回主菜单", "回看开场字幕"]
+const Footer := ["settings-reset", "settings-back", "settings-licenses", "return-menu", "opening-replay"]
+const FooterText := ["恢复默认", "返回", "许可说明", "返回主菜单", "回看开场字幕"]
 const Ivory := Color("eee3ce")
 const Bronze := Color("a38b66")
 const Iron := Color("555044")
@@ -29,6 +30,7 @@ const DeepIron := Color("23211d")
 
 var buttons: Dictionary = {}
 
+var _reader: LicenseReader
 var _serif: Font
 var _title_font: FontVariation
 var _backdrop := ShaderMaterial.new()
@@ -116,7 +118,7 @@ func compose(serif: Font, defaults: Dictionary, default_volume: int) -> void:
 	_track.drag_started.connect(_volume_drag_started)
 	_track.drag_ended.connect(_volume_drag_ended)
 	_track.value_changed.connect(_change_volume)
-	var callbacks := [reset_requested.emit, close_requested.emit, return_menu_requested.emit, replay_requested.emit]
+	var callbacks := [reset_requested.emit, close_requested.emit, _show_licenses, return_menu_requested.emit, replay_requested.emit]
 	for index in Footer.size():
 		_make_button(Footer[index], FooterText[index], callbacks[index])
 	resized.connect(_layout)
@@ -171,6 +173,8 @@ func present(values: Dictionary, volume: int, in_session: bool, can_replay: bool
 
 
 func dismiss(reduced: bool) -> void:
+	if _reader != null:
+		_reader.hide()
 	if not _active:
 		return
 	_active = false
@@ -211,6 +215,19 @@ func _button(key: String) -> Button:
 	return buttons[key]
 
 
+func _show_licenses() -> void:
+	if _reader == null:
+		_reader = LicenseReader.new()
+		add_child(_reader)
+		_reader.visibility_changed.connect(_restore_license_focus)
+	_reader.present(_large)
+
+
+func _restore_license_focus() -> void:
+	if _active and not _reader.visible:
+		_button("settings-licenses").grab_focus.call_deferred()
+
+
 func _place_controls(in_session: bool, can_replay: bool) -> void:
 	_order.assign(Rows)
 	_track.mouse_filter = MOUSE_FILTER_STOP
@@ -219,9 +236,9 @@ func _place_controls(in_session: bool, can_replay: bool) -> void:
 		_button(key).mouse_filter = MOUSE_FILTER_STOP
 	var reset := _button("settings-reset")
 	reset.disabled = _at_defaults()
-	var footer_count := 2 + int(in_session) + int(in_session and can_replay)
-	var width := 216.0 if footer_count == 2 else 180.0
-	var gap := 37.0 if footer_count == 2 else 20.0
+	var footer_count := 3 + int(in_session) + int(in_session and can_replay)
+	var width := 216.0 if footer_count == 3 else 180.0
+	var gap := 37.0 if footer_count == 3 else 20.0
 	var left := (DesignSize.x - (width * footer_count + gap * (footer_count - 1))) * 0.5
 	for index in Footer.size():
 		var key: String = Footer[index]
@@ -253,7 +270,7 @@ func _position_panel() -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if not _active:
+	if not _active or (_reader != null and _reader.visible):
 		return
 	var direction := int(event.is_action_pressed("ui_down", true)) - int(event.is_action_pressed("ui_up", true))
 	if event.is_action_pressed("ui_focus_next"):
