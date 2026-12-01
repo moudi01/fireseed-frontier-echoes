@@ -3673,7 +3673,7 @@ func _render_subtitle() -> void:
 		line = lines[caption_index]
 	else:
 		active = model.get("active")
-		if active is Dictionary and (_explore_full_bleed or active.get("id") == "opening" or chapter_history_open or remembrance_history_open \
+		if active is Dictionary and (_explore_full_bleed or active.get("id") == "opening" or chapter_history_open or remembrance_history_open or _clue_book_open \
 				or _town_event_active() or _explore_event_active() or _is_town_event_receipt(active)
 				or _is_inline_field_receipt(active) or _is_seen_explore_narrative(active)):
 			active = null
@@ -4764,6 +4764,13 @@ func _chapter_actions() -> void:
 		_chapter_history(chapter)
 		return
 	_label(actions, "暮汀 · 旧档案", GOLD, 24)
+	if not _chapter_completion_story.is_empty():
+		_label(actions, SevStory.UI["CH2.DLG.COMPLETE"], GOLD, 18)
+		var result := AdoStory.new()
+		result.name = &"ChapterResult"
+		actions.add_child(result)
+		result.present(SevStory.STORY[_chapter_completion_story], settings["大字"])
+		_town_rule(actions)
 	if not chapter.get("reviewed", false):
 		_label(actions, "调查已交回 · 待核对旧日志", MUTED, 16)
 		_input_action(ChapterCopy.text("UI.S07.BTN.CHECK_LOG"), "quest", ["review", "CONFIRM"],
@@ -4796,9 +4803,9 @@ func _chapter_actions() -> void:
 		if not dialogue.is_empty():
 			_label(actions, dialogue, INK, 16)
 			_label(actions, ChapterCopy.whistle_tip(stage, int(whistle.price)), MUTED, 16)
-		var archived_budget: Dictionary = chapter.archive_budget
-		_label(actions, "出征预算 %d Cost · 战斗预算 %d Cost" % [
-			int(archived_budget.expedition), int(archived_budget.battle)], MUTED, 16)
+		var current_budget: Dictionary = view.budget
+		_label(actions, "当前出征预算 %d Cost · 战斗预算 %d Cost" % [
+			int(current_budget.expedition), int(current_budget.battle)], MUTED, 16)
 		var selected: Dictionary = chapter.get("book_selected", {})
 		if not selected.is_empty():
 			_label(actions, _chapter_book_text(selected), MUTED, 16)
@@ -4807,9 +4814,6 @@ func _chapter_actions() -> void:
 		if int(chapter.seals) > 0:
 			_input_action("应召一名英雄 · 1 枚应召印", "summon", [chapter.summon_id, "CONFIRM"],
 				"使用一枚应召印，应召一名尚未获得的英雄。")
-		if not _chapter_completion_story.is_empty():
-			_label(actions, SevStory.UI["CH2.DLG.COMPLETE"], GOLD, 18)
-			_ado_passage(actions, SevStory.STORY[_chapter_completion_story])
 		var ado: Dictionary = view.get("hunt", {})
 		var sev: Dictionary = view.get("sev_hunt", {})
 		if ado.get("reported", false) != sev.get("reported", false):

@@ -94,6 +94,16 @@ static func _reports(smoke, first: String) -> bool:
 			or bool(sev.awakened) != bool(smoke._panel_has(Sev.UI["CH2.TIP.BARK_CARVING"])):
 		return Shared._fail(smoke, "The second report did not reflect both actual awakenings and the two grants: " + ending)
 	smoke.side_checks["chapter"] = {"key": ending, "first": first, "budget": app.view.budget, "seals": app.view.chapter.seals, "books": [ado.report_book, sev.report_book]}
+	var result = app.actions.get_node_or_null("ChapterResult")
+	if result == null:
+		return Shared._fail(smoke, "The first chapter completion did not show a readable narrative")
+	await smoke.get_tree().process_frame
+	for control: Control in [result._body, result._next]:
+		var bounds := control.get_global_rect()
+		if not app._action_scroll.get_global_rect().encloses(bounds) or (app._receipt_plate.is_visible_in_tree() and app._receipt_plate.get_global_rect().intersects(bounds)):
+			return Shared._fail(smoke, "The receipt covered the chapter narrative or its page controls")
+	if not smoke._panel_has("当前出征预算 16 Cost · 战斗预算 12 Cost"):
+		return Shared._fail(smoke, "The archive still advertised the previous budget")
 	await smoke._capture("second-report")
 	var version: int = app.client.frame.state_version
 	return await smoke._return_from_tasks("chapter") and not smoke._panel_has(Sev.UI["CH2.DLG.COMPLETE"]) and app.client.frame.state_version == version
