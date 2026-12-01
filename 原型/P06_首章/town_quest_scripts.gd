@@ -1,5 +1,6 @@
 extends RefCounted
 
+const AdoStory := preload("res://ado_story.gd")
 const ChapterCopy := preload("res://first_chapter_copy.gd")
 const IDS := ["MG01", "MG02", "MG03", "MG04"]
 const STAGES := ["record", "witness", "collect"]
@@ -131,6 +132,7 @@ static func build_scene(quest_id: String, stage: String, view: Dictionary, repla
 			field.statement, int(registration.day), int(registration.copper)]))
 		if not field.last_attempt.is_empty():
 			lines.append(_line("暮汀 · 修钟匠铺", "沈砚", "上次调查未取到铜哨。原物仍在同一柜格，重试无需再付定位费。"))
+		lines.append(_line("断誓堡垒 · 旧岗亭", "沈砚", AdoStory.UI["TIP.WHISTLE_FIELD"]))
 		lines.append(_line("断誓堡垒 · 旧岗亭", "沈砚", _investigation_quote(field.quote)))
 		choices.append(_choice("带队前往旧岗亭", "recover", ["start", "MG01", "CONFIRM"], true, field.start_blocker))
 		choices.append(_choice("暂且搁置"))
@@ -155,6 +157,8 @@ static func build_scene(quest_id: String, stage: String, view: Dictionary, repla
 			after_lines = _handoff(quest_id, archived)
 		choices.append(_choice(label, "quest", args, true, hint))
 		if quest_id == "MG01" and stage == "collect":
+			choices[0].label = AdoStory.UI["BTN.WHISTLE_CLAIM"] % int(entry.price) + " · 城镇代领"
+			lines.append(_line("暮汀 · 修钟匠铺", "沈砚", AdoStory.UI["TIP.WHISTLE_SHARED"]))
 			var field: Dictionary = entry.field
 			lines.append(_line("暮汀 · 修钟匠铺", "修钟匠", field.statement + "\n" + _investigation_quote(field.quote)))
 			choices.append(_choice("现场自取 · 付 %s 锁定旧岗亭" % cost_text(cost(quest_id, entry)), "clue",

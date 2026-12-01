@@ -7,6 +7,7 @@ const UI_CHECKS := {
 	"explore-march-ui": "res://smoke_march_checks.gd",
 	"town-drawers": "res://smoke_town_drawer_checks.gd",
 	"whistle-investigation": "res://smoke_whistle_investigation.gd",
+	"ado-windows": "res://smoke_ado_windows.gd",
 	"finale-b-endings": "res://smoke_finale_b_checks.gd",
 }
 const FORTRESS_ART_LABELS := {"B1": "watch", "B2": "flank", "G": "keep", "L": "trench"}
@@ -1513,7 +1514,7 @@ func _check_ado_remembrance(reopening: bool) -> void:
 		if not app.view.hunt.awakened or app.command_buttons.has("remember MG01") \
 				or not ("我记得那半声了" in app.subtitles.text) \
 				or not await _press("remembrance-history") \
-				or not _panel_has("铜哨缺口把回撤的第二声截断了") \
+				or not _panel_has("缺口把回撤的第二声截断了") \
 				or not _panel_has("我记得那半声了") \
 				or app._action_scroll.scroll_vertical != 0 or app.command_buttons.has("town-roster") \
 				or not app.subtitles.text.is_empty() \
@@ -1556,7 +1557,7 @@ func _check_ado_remembrance(reopening: bool) -> void:
 		if not await _commands(["remember MG01", "remember evidence MG01-W1"]):
 			return
 		if app.view.hunt.memory.get("id") != "MG01-W2" or not app.view.hunt.memory.enabled \
-				or not ("铜哨缺口把回撤的第二声截断了" in app.subtitles.text) \
+				or not ("缺口把回撤的第二声截断了" in app.subtitles.text) \
 				or _panel_has("我记得那半声了"):
 			failure = "Repairing the first window did not show its reply and unlock the second choice"
 			return
@@ -5344,7 +5345,7 @@ func _finish_automatic_ado(prefix: String) -> bool:
 	var reading_seconds: Dictionary = {}
 	for reply in ["memory evidence MG01-W1", "memory retain MG01-W2"]:
 		var section: String = reply.get_slice(" ", 2)
-		var response := "铜哨缺口把回撤的第二声截断了" if section == "MG01-W1" else "我记得那半声了"
+		var response := "缺口把回撤的第二声截断了" if section == "MG01-W1" else "我记得那半声了"
 		if not await _wait_until(func(): return app.view.battle_memory.get("id", "") == section, 48000):
 			failure = "Automatic battle did not reach " + section
 			return false
