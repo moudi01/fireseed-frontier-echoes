@@ -10,6 +10,10 @@ var shell_seam := false
 var _skill_clips: Dictionary
 
 
+func assemble_board(scene: PackedScene, travel_library: AnimationLibrary, _kind: String, profile: Dictionary) -> bool:
+	return assemble_charge(scene, travel_library, profile)
+
+
 func assemble_charge(scene: PackedScene, travel_library: AnimationLibrary, profile: Dictionary) -> bool:
 	_skill_clips = profile.skill_clips
 	return assemble(scene, travel_library, profile, _skill_clips.values())

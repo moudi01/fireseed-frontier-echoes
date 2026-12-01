@@ -1,4 +1,4 @@
-extends "res://admin_actor.gd"
+extends "res://enemy_cast_actor.gd"
 
 var _muzzle_node: Node3D
 var _muzzle_rig: Skeleton3D

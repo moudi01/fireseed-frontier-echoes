@@ -1,4 +1,4 @@
-extends "res://shield_actor.gd"
+extends "res://enemy_cast_actor.gd"
 
 ## Standalone DEMON (初生魔王) boss actor for shared CITADEL_RING (90 cells).
 ## Matches shield_actor.gd / shield_stage.gd general-cast contract with distinct
@@ -61,12 +61,6 @@ const PROFILE := {
 	},
 }
 
-const RAISE_TIME := 0.30
-const CAST_SPEED := 1.45
-
-var active_cast := ""
-var active_move := ""
-
 
 static func is_available() -> bool:
 	return ResourceLoader.exists(DEMON_MODEL, "PackedScene")
@@ -90,120 +84,39 @@ static func profile_entry(script_ref: Script) -> Dictionary:
 	return row
 
 
+func assemble_board(scene: PackedScene, travel: AnimationLibrary, _kind: String, profile: Dictionary) -> bool:
+	return assemble_demon(scene, travel, profile)
+
+
 func assemble_demon(scene: PackedScene, travel_library: AnimationLibrary, profile: Dictionary) -> bool:
-	var required: Array[String] = []
-	for fam in SKILL_CLIPS.keys():
-		for key in ["raise", "hold", "release", "cancel"]:
-			required.append(str(SKILL_CLIPS[fam][key]))
-	return super.assemble(scene, travel_library, profile, required)
+	return _assemble_cast(scene, travel_library, profile, SKILL_CLIPS)
 
 
-func snap(point: Vector3, yaw: float, down: bool, still := false) -> void:
-	active_cast = ""
-	active_move = ""
-	super.snap(point, yaw, down, still)
+func _cast_move(move_id: String) -> String:
+	return move_id if supports_move(move_id) else "DEMON-A"
 
 
-func apply_boss_event(kind: String, move_id: String, cast_id: String, yaw: float,
-		reduced: bool, restore := false) -> float:
-	if fallen and kind != "down":
-		return 0.0
-	var fam := skill_family(move_id)
-	var bank: Dictionary = SKILL_CLIPS[fam]
-	match kind:
-		"prepare":
-			if cast_id.is_empty() or active_cast == cast_id:
-				return 0.0
-			_cancel()
-			active_cast = cast_id
-			active_move = move_id if supports_move(move_id) else "DEMON-A"
-			position = destination
-			rotation.y = _closest_yaw(yaw)
-			if reduced or restore:
-				_pose(bank.hold, 0.0)
-				return 0.0
-			var raise_clip: String = bank.raise
-			_play(raise_clip, 0.0, player.get_animation(raise_clip).length / RAISE_TIME)
-			motion = create_tween()
-			motion.tween_interval(RAISE_TIME)
-			motion.tween_callback(_play.bind(bank.hold))
-			return 0.0
-		"release":
-			active_cast = ""
-			active_move = ""
-			_cancel()
-			position = destination
-			rotation.y = _closest_yaw(yaw)
-			if reduced:
-				_pose(guard_clip, 0.0)
-				return 0.0
-			var rel_clip: String = bank.release
-			_play(rel_clip, 0.0, CAST_SPEED)
-			var dur := player.get_animation(rel_clip).length / CAST_SPEED
-			motion = create_tween()
-			motion.tween_interval(dur)
-			motion.tween_callback(_return_guard)
-			return dur * 0.35
-		"cancel":
-			active_cast = ""
-			active_move = ""
-			_cancel()
-			position = destination
-			rotation.y = _closest_yaw(yaw)
-			if reduced:
-				_pose(guard_clip, 0.0)
-				return 0.0
-			var can_clip: String = bank.cancel
-			_play(can_clip, 0.0, CAST_SPEED)
-			var dur := player.get_animation(can_clip).length / CAST_SPEED
-			motion = create_tween()
-			motion.tween_interval(dur)
-			motion.tween_callback(_return_guard)
-			return 0.0
-		"attack":
-			_cancel()
-			position = destination
-			rotation.y = _closest_yaw(yaw)
-			if reduced:
-				_pose(guard_clip, 0.0)
-				return 0.0
-			_play(attack_clip, 0.0, CAST_SPEED)
-			var dur := player.get_animation(attack_clip).length / CAST_SPEED
-			motion = create_tween()
-			motion.tween_interval(dur)
-			motion.tween_callback(_return_guard)
-			return dur * 0.35
-		"hit":
-			if not active_cast.is_empty() or reduced:
-				return 0.0
-			_cancel()
-			_play(hit_clip, 0.0, 1.2)
-			var dur := player.get_animation(hit_clip).length / 1.2
-			motion = create_tween()
-			motion.tween_interval(dur)
-			motion.tween_callback(_return_guard)
-			return 0.0
-		"mirror_learn":
-			if not active_cast.is_empty():
-				return 0.0
-			_cancel()
-			var m_bank: Dictionary = SKILL_CLIPS["MIMIC"]
-			if reduced:
-				_pose(m_bank.hold, 0.0)
-				return 0.0
-			var m_raise: String = m_bank.raise
-			_play(m_raise, 0.0, player.get_animation(m_raise).length / RAISE_TIME)
-			motion = create_tween()
-			motion.tween_interval(RAISE_TIME)
-			motion.tween_callback(_return_guard)
-			return 0.0
-		"rest":
-			active_cast = ""
-			active_move = ""
-			_cancel()
-			if reduced:
-				_pose(guard_clip, 0.0)
-			else:
-				_return_guard()
-			return 0.0
-	return 0.0
+func _cast_bank(move_id: String) -> Dictionary:
+	return SKILL_CLIPS[skill_family(move_id)]
+
+
+func _pose_after_cast() -> void:
+	_pose(guard_clip, 0.0)
+
+
+func _blocks_cast_hit() -> bool:
+	return false
+
+
+func _apply_other_cast_event(kind: String, reduced: bool) -> void:
+	if kind != "mirror_learn":
+		super._apply_other_cast_event(kind, reduced)
+		return
+	if not active_cast.is_empty():
+		return
+	_cancel()
+	var bank: Dictionary = SKILL_CLIPS["MIMIC"]
+	if reduced:
+		_pose(bank.hold, 0.0)
+	else:
+		_raise_cast(bank.raise, _return_guard)

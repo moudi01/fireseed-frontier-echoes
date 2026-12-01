@@ -17,6 +17,10 @@ var _socket_heading := 0.0
 var _socket_lateral := 0.0
 
 
+func assemble_board(scene: PackedScene, travel_library: AnimationLibrary, _kind: String, profile: Dictionary) -> bool:
+	return assemble_targeted(scene, travel_library, profile)
+
+
 func assemble_targeted(scene: PackedScene, travel_library: AnimationLibrary, profile: Dictionary) -> bool:
 	var clips: Dictionary = profile.clips
 	var release: Dictionary = profile.release
