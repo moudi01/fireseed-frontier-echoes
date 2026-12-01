@@ -207,6 +207,8 @@ func reset() -> void:
 		_fade.kill()
 	hide()
 	_scene = {}
+	_clear_choice_container(_options)
+	_clear_choice_container(_secondary_options)
 	_illustration.texture = null
 	_illustration_frame.hide()
 	_working = false

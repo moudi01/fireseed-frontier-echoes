@@ -92,8 +92,40 @@ func _field_transition_pending() -> bool:
 		or (app.view.get("phase") == "EXPLORE" and app.board._terminal_version >= 0)
 
 
+func _dismiss_explore_narrative() -> bool:
+	var guard := 0
+	while app._explore_event_active() and guard < 16:
+		guard += 1
+		var scene = app._explore_event
+		if scene._closing:
+			await get_tree().process_frame
+			continue
+		if not scene._scene.get("choices", []).is_empty():
+			break
+		if not await _press("next", false):
+			return false
+		await get_tree().process_frame
+	return true
+
+
 func _open_explore_control(key: String) -> void:
-	if not app._explore_walk_mode or app.command_buttons.has(key) or app.settings_open:
+	if not app._explore_walk_mode or app.settings_open:
+		return
+	if app._explore_event_active():
+		var scene = app._explore_event
+		if scene.buttons.has(key) or scene.buttons.has("choice-" + key):
+			return
+		if key in ["field-gear", "field-skills", "plan-clear", "return-menu"] \
+				or key.begins_with("plan ") or key.begins_with("gear-member-") \
+				or key.begins_with("book-member-"):
+			scene.dismiss()
+			await _wait_until(func(): return not app._explore_event_active(), 1000)
+		elif not scene._at_choices() and not scene._scene.get("choices", []).is_empty():
+			while app._explore_event_active() and not app._explore_event._at_choices():
+				if not await _press("next", false):
+					return
+			return
+	if app.command_buttons.has(key):
 		return
 	if key in ["field-gear", "field-skills", "plan-clear"] or key.begins_with("plan ") \
 			or key.begins_with("gear-member-") or key.begins_with("book-member-"):
@@ -102,6 +134,11 @@ func _open_explore_control(key: String) -> void:
 		app._explore_hud_action("explore-menu")
 	elif app._explore_panel != "site" and app._explore_has_site_panel():
 		app._open_explore_site_panel()
+		if app._explore_event_active():
+			while app._explore_event_active() and not app._explore_event._at_choices() \
+					and not app._explore_event._scene.get("choices", []).is_empty():
+				if not await _press("next", false):
+					return
 	# The side drawer starts offscreen and reaches its final hit boxes after the entrance tween.
 	if app._explore_ui._drawer_tween != null and app._explore_ui._drawer_tween.is_running():
 		await app._explore_ui._drawer_tween.finished
@@ -134,7 +171,11 @@ func _explore_route_command(site: String) -> bool:
 
 
 func _action_controls() -> Dictionary:
-	return app._town_event.buttons if app._town_event_active() else app.command_buttons
+	if app._town_event_active():
+		return app._town_event.buttons
+	if app._explore_event_active():
+		return app._explore_event.buttons
+	return app.command_buttons
 
 
 func _press(key: String, accept_confirmation := true) -> bool:
@@ -142,6 +183,11 @@ func _press(key: String, accept_confirmation := true) -> bool:
 		return false
 	await get_tree().process_frame
 	if app._explore_walk_mode and key.begins_with("move "):
+		if app._explore_event_active() and not await _dismiss_explore_narrative():
+			return false
+		if app._explore_event_active():
+			app._explore_event.dismiss()
+			await _wait_until(func(): return not app._explore_event_active(), 1000)
 		return await _explore_route_command(key.get_slice(" ", 1))
 	await _open_explore_control(key)
 	if app.town_tab == "roster" and app.view.get("phase") == "TOWN" and not app.command_buttons.has(key):
@@ -156,9 +202,13 @@ func _press(key: String, accept_confirmation := true) -> bool:
 				return false
 	if app._explore_walk_mode and app._explore_ui._drawer_tween != null and app._explore_ui._drawer_tween.is_running():
 		await app._explore_ui._drawer_tween.finished
-	var button: Variant = _action_controls().get(key)
+	var control_key := key
+	if app._explore_event_active() and not app._explore_event.buttons.has(control_key) \
+			and app._explore_event.buttons.has("choice-" + key):
+		control_key = "choice-" + key
+	var button: Variant = _action_controls().get(control_key)
 	if not button is Button or button.disabled:
-		failure = "Unavailable control: %s at %s keys %s" % [key, app.view.get("site"), app.command_buttons.keys()]
+		failure = "Unavailable control: %s at %s keys %s" % [key, app.view.get("site"), _action_controls().keys()]
 		return false
 	if mouse:
 		var ancestor: Node = button.get_parent()
@@ -171,7 +221,7 @@ func _press(key: String, accept_confirmation := true) -> bool:
 					await RenderingServer.frame_post_draw
 			ancestor = ancestor.get_parent()
 		await get_tree().process_frame
-		if not is_instance_valid(button) or button != _action_controls().get(key) or button.disabled \
+		if not is_instance_valid(button) or button != _action_controls().get(control_key) or button.disabled \
 				or not button.is_visible_in_tree():
 			failure = "Control changed before mouse input: " + key
 			return false
@@ -202,6 +252,11 @@ func _press(key: String, accept_confirmation := true) -> bool:
 		_key(KEY_ENTER, true)
 		_key(KEY_ENTER, false)
 	await get_tree().process_frame
+	if accept_confirmation and app._explore_event_active() \
+			and app._explore_event._scene.get("choices", []).any(func(c: Dictionary) -> bool: return c.get("back_to_event", false)) \
+			and app._explore_event.buttons.has(control_key):
+		if not await _press(control_key, false):
+			return false
 	if accept_confirmation and not app.confirmation.is_empty() and key != "cancel":
 		if app.get_viewport().gui_get_focus_owner() != app.command_buttons.get("cancel"):
 			await get_tree().process_frame
@@ -210,7 +265,14 @@ func _press(key: String, accept_confirmation := true) -> bool:
 				return false
 		if not await _press("confirm"):
 			return false
-	return await _wait_ready()
+	if not await _wait_ready():
+		return false
+	if accept_confirmation and control_key.begins_with("choice-") and control_key != "choice-close" \
+			and app._explore_event_active():
+		if not await _dismiss_explore_narrative():
+			return false
+		await _wait_until(func(): return not app._explore_event_active(), 1000)
+	return true
 
 
 func _button_point(control: Control) -> Vector2:
@@ -607,11 +669,12 @@ func _full() -> void:
 	if not await _commands(["move A"]) or not await _fight("INTRO-EN01"):
 		return
 	var extended_run := mode in ["ado-early", "ado-late", "fortress-branches", "rescue"]
-	var material := "tutorial materials PASS" if mouse and not extended_run else "tutorial materials"
+	var material := "tutorial materials"
 	if not await _commands(["tutorial plan PL01", "move B_SUPPORT", "tutorial support PASS", "move A", "move B_MATERIAL",
 		material, "move A", "move B_MATERIAL"]):
 		return
-	if app.command_buttons.has("tutorial materials") or app.command_buttons.has("tutorial materials PASS"):
+	if app.command_buttons.has("tutorial materials") or app.command_buttons.has("tutorial materials PASS") \
+			or (app._explore_event_active() and app._explore_event.buttons.has("choice-tutorial materials")):
 		failure = "Revisiting the materials branch re-opened a settled choice"
 		return
 	if not await _command("move C"):

@@ -2616,6 +2616,10 @@ func _contact_deployment_actions() -> void:
 	var member := _selected_town_member(party)
 	if not member.is_empty():
 		_town_selected_deployment(member, field.get("deploy_cells", []), false, actions)
+		if view.get("skill_books", {}).get("members", {}).has(member.instance_id):
+			_town_rule(actions)
+			_label(actions, "技能与自动战斗", GOLD, 16)
+			_skill_book_actions(member.instance_id, actions)
 	_town_roster_drop_styles.clear()
 	_town_roster_zone(party, false, true)
 	_plan_actions()
@@ -8740,6 +8744,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	elif not confirmation.is_empty():
 		_cancel_confirmation()
+	elif not _book_swap_key.is_empty() and command_buttons.has("book-swap-cancel"):
+		_cancel_book_swap()
 	elif _explore_full_bleed:
 		if _explore_panel.is_empty():
 			_explore_hud_action("explore-menu")
@@ -8763,8 +8769,6 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		_toggle_letter()
 	elif not _ordinary_route_profile.is_empty() and command_buttons.has("ordinary-route-picker"):
 		_set_ordinary_route_profile("")
-	elif not _book_swap_key.is_empty() and command_buttons.has("book-swap-cancel"):
-		_cancel_book_swap()
 	elif books_open and not captions_open and not client.blocked:
 		_toggle_books()
 	elif _overlook_mat.visible:
