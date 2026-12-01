@@ -55,6 +55,8 @@ func _quiet_ado() -> bool:
 func start(root: Control, scenario: String) -> void:
 	app = root
 	mode = scenario
+	if mode == "chapter":
+		app.client.refreshed.connect(_observe_chapter_downs)
 	# The existing rule fixtures intentionally exercise optional town actions out of order.
 	# The onboarding fixture exercises the same input lock as a player session.
 	if mode not in ["town-onboarding", "town-drawers"]:
@@ -494,6 +496,22 @@ func _commands(keys: Array) -> bool:
 	return true
 
 
+func _observe_chapter_downs(receipt: Dictionary) -> void:
+	var battle: Variant = app.view.get("battle_view")
+	if not battle is Dictionary or battle.encounter not in ["INTRO-EN01", "TUT01-ROOT"]:
+		return
+	print("P06 chapter receipt version=%d" % int(receipt.state_version))
+	var downs: Dictionary = side_checks.get_or_add("mimic_down_receipts", {})
+	for event: Dictionary in battle.events:
+		if event.type != "down" or downs.has(event.event_id):
+			continue
+		if not battle.actors.any(func(actor: Dictionary): return actor.id == event.actor and actor.kind == "EN01"):
+			continue
+		downs[event.event_id] = {"version": receipt.state_version, "actor": event.actor, "tick": event.tick,
+			"hidden": app.board.stage.window_hidden, "focused": get_window().has_focus(),
+			"minimized": DisplayServer.get_name() != "headless" and app._window_minimized()}
+
+
 func _fight(expected: String) -> bool:
 	if not await _command("fight"):
 		return false
@@ -519,8 +537,15 @@ func _fight(expected: String) -> bool:
 			return false
 		var prior_hit: int = app.board.stage.audit.spear_hits
 		var sounds_before: int = app.sound_count
+		var downs_before: int = app.board.stage.audit.mimic_downs
 		if not await _command("step"):
 			return false
+		if mode == "chapter" and app.board.show_models:
+			var downs: Array = side_checks.get("mimic_down_receipts", {}).values()
+			var visible_downs := downs.filter(func(row): return row.version == app.client.frame.state_version and not row.hidden)
+			if int(app.board.stage.audit.mimic_downs) - downs_before != visible_downs.size():
+				failure = "The visible model downs did not match this battle receipt: " + expected
+				return false
 		if mode == "chapter" and app._new_warning:
 			var foreground: bool = app._window_allows_playback()
 			var dispatched: int = app.sound_count - sounds_before
@@ -5821,9 +5846,12 @@ func _run() -> void:
 					await _chapter_flow()
 					var evidence: Dictionary = app.board.stage.audit
 					var gray_oak_props := ["B_SUPPORT", "C", "D", "battle-wall", "battle-fence", "battle-root"]
+					var downs: Array = side_checks.get("mimic_down_receipts", {}).values()
+					var visible_downs := downs.filter(func(row): return not row.hidden)
+					side_checks["mimic_downs_played"] = evidence.mimic_downs
 					if app.board.show_models and (
 						evidence.mimic_peak != 2 or evidence.mimic_releases < 1
-						or evidence.mimic_downs != 3 or not evidence.field_props.has_all(gray_oak_props)
+						or downs.size() != 3 or evidence.mimic_downs != visible_downs.size() or not evidence.field_props.has_all(gray_oak_props)
 					):
 						failure = "Gray Oak battlefield or landmark placement was incomplete"
 				if spear_count > 0 and app.board.show_models and app.board.show_spear and (app.board.stage.audit.spear_peak != spear_count or app.board.stage.audit.spear_hits < 2):
