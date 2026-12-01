@@ -880,8 +880,6 @@ func _refresh(row: Dictionary) -> void:
 		_sev_first_report_receipt = ""
 	if not _is_ado_report_receipt(model.get("active")):
 		_ado_first_report_receipt = ""
-	if _ado_first_report_receipt.is_empty() and _sev_first_report_receipt.is_empty():
-		_chapter_completion_story = ""
 	if previous_phase != view.get("phase", "") or not view.get("protection_cases", {}).get("field", []).any(
 			func(case: Dictionary) -> bool:
 				return case.get("at_scene", false) and not case.has("transit") and not case.has("receipt") \
@@ -4770,6 +4768,7 @@ func _chapter_actions() -> void:
 		result.name = &"ChapterResult"
 		actions.add_child(result)
 		result.present(SevStory.STORY[_chapter_completion_story], settings["大字"])
+		_button("收起章节结案", "chapter-result-close", _close_chapter_result)
 		_town_rule(actions)
 	if not chapter.get("reviewed", false):
 		_label(actions, "调查已交回 · 待核对旧日志", MUTED, 16)
@@ -4837,6 +4836,11 @@ func _chapter_actions() -> void:
 		_button("查看铜哨寄存委托", "tasks-whistle", _town_tab.bind("tasks", _town_event_key("MG01")))
 	for original: Dictionary in view.get("later_evidence", {}).values():
 		_general_evidence_section(original)
+
+
+func _close_chapter_result() -> void:
+	_chapter_completion_story = ""
+	_render()
 
 
 func _chapter_history(chapter: Dictionary) -> void:
