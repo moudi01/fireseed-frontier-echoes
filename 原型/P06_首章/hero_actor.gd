@@ -155,8 +155,9 @@ func react(clip: String, lag: float, reduced_motion: bool) -> void:
 	elif not cast_id.is_empty():
 		return
 	if clip == BLOCK:
-		if player.has_animation(BLOCK_CLIP):
-			_react_custom(BLOCK_CLIP, lag, reduced_motion)
+		var guard_reaction := BLOCK_CLIP if block_clip.is_empty() else block_clip
+		if player.has_animation(guard_reaction):
+			_react_custom(guard_reaction, lag, reduced_motion)
 			return
 		super.react(HIT, lag, reduced_motion)
 		return

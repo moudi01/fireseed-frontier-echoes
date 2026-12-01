@@ -13,6 +13,7 @@ var guard_clip: String
 var move_clip: String
 var stop_clip: String
 var attack_clip: String
+var block_clip: String
 var hit_clip: String
 var down_clip: String
 var stop_time: float
@@ -32,13 +33,14 @@ func assemble(scene: PackedScene, travel_library: AnimationLibrary, profile: Dic
 	move_clip = clips.travel
 	stop_clip = clips.stop
 	attack_clip = clips.attack
+	block_clip = clips.get("block", "")
 	hit_clip = clips.hit
 	down_clip = clips.down
 	attack_entry = float(profile.get("attack_entry", 0.14))
 	attack_contact = float(profile.get("attack_contact", 0.25))
 	var required := [guard_clip, stop_clip, attack_clip, hit_clip, down_clip]
 	if clips.has("block"):
-		required.append(clips.block)
+		required.append(block_clip)
 	required.append_array(extra_clips)
 	if not _attach_model(scene, travel_library, required, profile.get("require_root_track", true)) \
 			or not player.has_animation("board/" + move_clip):
@@ -179,7 +181,17 @@ func react(clip: String, lag: float, reduced_motion: bool) -> void:
 			snap(destination, heading, true, true)
 			clip_started.emit(down_clip)
 		return
-	var reaction_clip := down_clip if clip == DOWN else hit_clip if clip == HIT else clip
+	var reaction_clip := clip
+	var entry := 0.0
+	match clip:
+		BLOCK:
+			reaction_clip = hit_clip if block_clip.is_empty() else block_clip
+			if not block_clip.is_empty():
+				entry = minf(0.14, player.get_animation(block_clip).length)
+		HIT:
+			reaction_clip = hit_clip
+		DOWN:
+			reaction_clip = down_clip
 	_cancel()
 	motion = create_tween()
 	if lag > 0:
@@ -188,9 +200,9 @@ func react(clip: String, lag: float, reduced_motion: bool) -> void:
 		position = destination
 		rotation.y = heading
 		fallen = clip == DOWN
-		_play(reaction_clip, 0.14 if clip == BLOCK else 0.0)
+		_play(reaction_clip, entry)
 	)
-	var remaining := player.get_animation(reaction_clip).length - (0.14 if clip == BLOCK else 0.0)
+	var remaining := player.get_animation(reaction_clip).length - entry
 	motion.tween_interval(remaining)
 	if clip == DOWN:
 		motion.tween_callback(_pose.bind(down_clip, player.get_animation(down_clip).length))
