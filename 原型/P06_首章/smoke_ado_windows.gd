@@ -129,10 +129,22 @@ static func _window(smoke, number: int, enabled: bool) -> bool:
 	if card == null or not card.is_visible_in_tree():
 		return _fail(smoke, "The memory card was not visible")
 	await smoke.get_tree().process_frame
+	var passages := []
 	for child: Label in card.find_children("*", "Label", true, false):
+		if child.has_meta("source_copy"):
+			var lines := child.text.split("\n")
+			var px := child.get_theme_font_size("font_size")
+			var font := child.get_theme_font("font")
+			if "".join(lines) != child.get_meta("source_copy") or child.get_line_count() != lines.size():
+				return _fail(smoke, "The shaped lines lost copy or wrapped again: " + child.text)
+			for line in lines:
+				if card.CLOSING_PUNCTUATION.contains(line.left(1)) or card.OPENING_PUNCTUATION.contains(line.right(1)) \
+						or font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x > child.size.x:
+					return _fail(smoke, "The actual window has a punctuated or overflowing line: " + line)
+			passages.append({"font_px": px, "width": child.size.x, "lines": lines})
 		if child.get_line_count() != child.get_visible_line_count() or child.size.x > app._action_scroll.size.x + 1:
 			return _fail(smoke, "Window text clipped: " + child.text)
-	smoke.side_checks["window_" + str(number)] = {"enabled": enabled, "tick": app.view.battle_view.tick, "confirm": button.text}
+	smoke.side_checks["window_" + str(number)] = {"enabled": enabled, "tick": app.view.battle_view.tick, "confirm": button.text, "passages": passages}
 	await smoke._capture("window-" + str(number))
 	return true
 
