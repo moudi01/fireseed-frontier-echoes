@@ -20,11 +20,14 @@ static func run(smoke) -> bool:
 		"eligible", "skip", "unqualified":
 			return await Shared._fight(smoke, path, "MG02")
 		"w1", "w2", "w2-locked":
+			var phase := 2 if path == "w1" else 3
+			if not app._chapter_goal.is_visible_in_tree() or app._chapter_goal.text != app.MemoryCopy.phase_notice("MG02", phase):
+				return Shared._fail(smoke, "The queued window had no visible matching phase")
 			return await Shared._window(smoke, 1 if path == "w1" else 2, path != "w2-locked", "MG02")
 		"depart":
 			if not await Shared._archive(smoke) or not await smoke._press("town-expedition") or not await smoke._command("challenge MG02"):
 				return false
-			if not await smoke._press("depart CONFIRM", false) or not smoke._panel_has(Sev.UI["DLG.HUNT_DEPART"].format({"supply": app.view.departure_cost})):
+			if not await smoke._press("depart CONFIRM", false) or not smoke._panel_has(Sev.UI["DLG.HUNT_DEPART"].format({"supply": int(app.view.departure_cost)})):
 				return Shared._fail(smoke, "The forest departure quote was missing")
 			app._explore_auto_narrative_enabled = true
 			return await smoke._press("confirm") and await Shared._field_story(smoke, "ST202.HUNT_DEPART")
@@ -46,6 +49,17 @@ static func run(smoke) -> bool:
 			smoke.side_checks["result"] = app.view.settlement.result
 		"recall-start", "recall-resume", "recall-complete":
 			return await _recall(smoke, path)
+		"clues":
+			if not await Shared._archive(smoke) or not await smoke._press("clue-book"):
+				return false
+			var awake: bool = app.view.sev_hunt.awakened
+			var found: Array = app.actions.find_children("*", "Label", true, false).filter(func(label: Label): return label.text == Sev.UI["CH2.TIP.BARK_CARVING"])
+			var carving: Dictionary = app.view.sev_hunt.get("bark_carving", {})
+			if awake and (carving.is_empty() or not smoke._panel_has("第 %d 日收录" % int(carving.day))):
+				return Shared._fail(smoke, "The dated clue lacked its original source receipt")
+			smoke.side_checks["carving"] = carving
+			if not smoke._panel_has("线索册") or found.size() != int(awake):
+				return Shared._fail(smoke, "The clue book did not follow Sev's actual awakening")
 		"warning":
 			smoke.side_checks["warning"] = app.warning.text
 			smoke.side_checks["log"] = app._combat_log(app.view.battle_view) if app.has_method("_combat_log") else []

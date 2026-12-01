@@ -29,7 +29,7 @@ const QUESTS := {
 		"scenes": [
 			["秦姨住处", "秦姨", "那条缝补过的红围巾有一张认领单，先找秦姨翻一翻。",
 				"认领单上有保管人的签名和缝补的顺序。你沿边看，这些针脚都对得上。"],
-			["秦姨住处", "秦姨", "把旧衣认领单带上，请秦姨认一认围巾的针脚。",
+			["秦姨住处", "受援镇民", "把旧衣认领单带上，请秦姨和曾受援的镇民一起认一认围巾的针脚。",
 				"这道针脚是后来补的，我认得。来，把这几处跟认领单逐项对上。"],
 			["秦姨住处", "秦姨", "秦姨已核实针脚，可以托她代领，也可以到旧织坊取回。",
 				"单子和针脚都核过了。交%s，就可以领走这条围巾。"],
@@ -199,7 +199,10 @@ static func _stage_lines(quest_id: String, stage: String, entry: Dictionary, arc
 		var quote := ChapterCopy.CLOCKMAKER_NO_TESTIMONY if stage == "record" else ChapterCopy.CLOCKMAKER_VERIFIED
 		lines.append(_line(location, speaker, _clockmaker_quote(quote, archived)))
 	if quest_id == "MG02" and stage == "record":
-		lines.append(_line(location, speaker, "赛芙那丫头嫌林子里风硬，围巾挂破了三次都是我替她补的。最后一次寄存在回声林海的旧织坊里，说等探完路自己来取——结果这一等，针脚都快落灰了。"))
+		lines.append(_line(location, speaker, "赛芙那丫头嫌林子里风硬，围巾挂破了三次都是我替她补的。"))
+		lines.append(_line(location, speaker, "最后一次寄存在回声林海的旧织坊里，说等探完路自己来取——结果这一等，针脚都快落灰了。"))
+	elif quest_id == "MG02" and stage == "witness":
+		lines.append(_line(location, "秦姨", "朝内的三处针脚是我补的。你看看认领单，再听听当时在场的人怎么说。"))
 	lines.append(_line(location, speaker, text))
 	return lines
 
