@@ -3764,7 +3764,7 @@ func _open_town_event(quest_id: String) -> void:
 	if _town_event_active() or client.busy or client.blocked or settings_open or not confirmation.is_empty():
 		return
 	var stage: String = TownQuestScripts.evidence(quest_id, view).get("stage", "")
-	var replay := stage == "done" or (stage == "field" and not MemoryCopy.supported(quest_id))
+	var replay := stage == "done"
 	var scene := _town_evidence_scene(quest_id, stage, replay)
 	if scene.is_empty():
 		return
@@ -4977,7 +4977,7 @@ func _town_event_key(id: String) -> String:
 func _town_evidence_waiting() -> bool:
 	for id: String in TownQuestScripts.IDS:
 		var stage: String = TownQuestScripts.evidence(id, view).get("stage", "")
-		if stage in TownQuestScripts.STAGES or (MemoryCopy.supported(id) and stage == "field"):
+		if stage in TownQuestScripts.STAGES or stage == "field":
 			return true
 	return false
 
@@ -5042,7 +5042,7 @@ func _evidence_task_card(id: String, entry: Dictionary) -> void:
 	match stage:
 		"collect": hint = "已核实证词 · 取回需 " + TownQuestScripts.cost_text(TownQuestScripts.cost(id, entry))
 		"done": hint = TownQuestScripts.collection_text(entry, id)
-		"field": hint = "已定位旧岗亭 · 可带队调查" if id == "MG01" else "已登记为现场自取"
+		"field": hint = "已定位%s · 可带队调查" % entry.field.site_name
 	if id == "MG02":
 		hint = _scarf_next_hint(entry)
 	var note := _label(footer, hint, MUTED, 14)
@@ -5077,8 +5077,8 @@ func _evidence_card_row(parent: Container) -> HBoxContainer:
 func _evidence_scene_button(id: String, stage: String, parent: Container) -> void:
 	var index := TownQuestScripts.STAGES.find(stage)
 	var label: String = TownQuestScripts.QUESTS[id].launch[index] if index >= 0 else "回看经过"
-	if MemoryCopy.supported(id) and stage == "field":
-		label = "前往旧织坊 ▸" if id == "MG02" else "前往旧岗亭 ▸"
+	if stage == "field":
+		label = "前往%s ▸" % TownQuestScripts.evidence(id, view).field.site_name
 	var entry := _button(label, _town_event_key(id), _open_town_event.bind(id), not client.busy and not client.blocked, parent)
 	_style_town_action(entry, "TownQuick", 14, 32.0)
 	entry.size_flags_horizontal = SIZE_SHRINK_END
@@ -6371,7 +6371,8 @@ func _settlement_actions() -> void:
 	_label(actions, heading, GOLD, 24)
 	if not recovery.is_empty():
 		var item: String = TownQuestScripts.QUESTS[recovery.target].item
-		var outcome := "胜利归城。%s已登记，原柜已空。" % item if recovery.recovered else "未能取回%s。原物仍在%s，回暮汀可重试，无需再付定位费。" % [item.trim_prefix("裂口"), recovery.site_name]
+		var empty := "药箱夹层已空" if recovery.target == "MG03" else "原柜已空"
+		var outcome := "胜利归城。%s已登记，%s。" % [item, empty] if recovery.recovered else "未能取回%s。原物仍在%s，回暮汀可重试，无需再付定位费。" % [item.trim_prefix("裂口"), recovery.site_name]
 		_label(actions, "第 %d 日结算 · 本次消耗 %d 份补给\n%s" % [int(recovery.settles_on), int(recovery.supply_paid), outcome], INK, 17)
 	if not expedition_id.is_empty():
 		var expedition := _hunt_by_id(expedition_id)

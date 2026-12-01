@@ -7,6 +7,7 @@ const UI_CHECKS := {
 	"explore-march-ui": "res://smoke_march_checks.gd",
 	"town-drawers": "res://smoke_town_drawer_checks.gd",
 	"whistle-investigation": "res://smoke_whistle_investigation.gd",
+	"late-originals": "res://smoke_late_originals.gd",
 	"ado-windows": "res://smoke_ado_windows.gd",
 	"sev-windows": "res://smoke_sev_windows.gd",
 	"finale-b-endings": "res://smoke_finale_b_checks.gd",

@@ -38,7 +38,7 @@ const QUESTS := {
 	"MG03": {
 		"title": "缺页药簿 · 证物委托", "item": "缺页药簿",
 		"steps": ["医舍登记", "核对页码", "缴料取回"],
-		"launch": ["前往医舍 ▸", "核对药簿证词 ▸", "返回医舍 ▸"],
+		"launch": ["前往医舍 ▸", "核对药簿证词 ▸", "选择取回方式 ▸"],
 		"action": ["查阅寄存记录", "核实证词", "取回缺页药簿"],
 		"scenes": [
 			["医舍", "医舍保管人", "医舍的誊药委托附着一份寄存记录，先从那里找缺页。",
@@ -52,7 +52,7 @@ const QUESTS := {
 	"MG04": {
 		"title": "刻名扳手 · 证物委托", "item": "刻名扳手",
 		"steps": ["归还登记", "核对交接", "缴料取回"],
-		"launch": ["前往秦姨处 ▸", "寻访最后保管人 ▸", "取回扳手 ▸"],
+		"launch": ["前往秦姨处 ▸", "寻访最后保管人 ▸", "选择取回方式 ▸"],
 		"action": ["查阅工具归还单", "核实证词", "取回刻名扳手"],
 		"scenes": [
 			["秦姨住处", "秦姨", "秦姨手里留着工具归还单，可以用它核一核扳手上的刻名。",
@@ -115,7 +115,11 @@ static func build_scene(quest_id: String, stage: String, view: Dictionary, repla
 			if not str(entry.get(past, "")).is_empty():
 				lines.append_array(_stage_lines(quest_id, past, entry, archived))
 		if entry.get("collection", {}).get("source") == "field":
-			var text := "缝补红围巾已经取走，旧织坊的柜子空了。" if quest_id == "MG02" else "寄存柜已经空了。铜哨已收进任务物品。"
+			var text := "%s已取走。" % script.item
+			if quest_id == "MG01":
+				text = "寄存柜已经空了。铜哨已收进任务物品。"
+			elif quest_id == "MG02":
+				text = "缝补红围巾已经取走，旧织坊的柜子空了。"
 			lines.append(_line(entry.field.region_name + " · " + entry.field.site_name, "沈砚", text + collection_text(entry, quest_id)))
 		elif stage == "done" and not entry.get("collection", {}).is_empty():
 			lines.append_array(_stage_lines(quest_id, "collect", entry, archived))
@@ -129,17 +133,21 @@ static func build_scene(quest_id: String, stage: String, view: Dictionary, repla
 			if stage == "done":
 				text = "这件原物已经从现场取回，记入了任务物品。"
 			lines.append(_line("暮汀 · 旧档案", "沈砚", text))
-	elif quest_id in ["MG01", "MG02"] and stage == "field":
+	elif stage == "field":
 		var field: Dictionary = entry.field
 		var registration: Dictionary = field.registration
 		var home: Array = script.scenes[2]
 		var site: String = field.region_name + " · " + field.site_name
-		var fee := {"copper": registration.copper} if quest_id == "MG01" else {"fiber": registration.fiber}
-		lines.append(_line("暮汀 · " + str(home[0]), home[1], "%s 第 %d 日已付 %s，柜号给你留着。" % [
+		var fee := registration.duplicate()
+		fee.erase("day")
+		lines.append(_line("暮汀 · " + str(home[0]), home[1], "%s 第 %d 日已付 %s，取回地点已经登记。" % [
 			field.statement, int(registration.day), cost_text(fee)]))
 		if not field.last_attempt.is_empty():
-			lines.append(_line(site, "沈砚", "上次调查未取到%s。原物仍在同一柜格，重试无需再付定位费。" % script.item))
-		lines.append(_line(site, "沈砚", AdoStory.UI["TIP.WHISTLE_FIELD"] if quest_id == "MG01" else SevStory.UI["TIP.SCARF_FIELD"]))
+			lines.append(_line(site, "沈砚", "上次调查未取到%s。原物仍在%s，重试无需再付定位费。" % [script.item, field.site_name]))
+		if quest_id == "MG01":
+			lines.append(_line(site, "沈砚", AdoStory.UI["TIP.WHISTLE_FIELD"]))
+		elif quest_id == "MG02":
+			lines.append(_line(site, "沈砚", SevStory.UI["TIP.SCARF_FIELD"]))
 		lines.append(_line(site, "沈砚", _investigation_quote(field.quote, script.item)))
 		choices.append(_choice("带队前往" + str(field.site_name), "recover", ["start", quest_id, "CONFIRM"], true, field.start_blocker))
 		choices.append(_choice("暂且搁置"))
@@ -163,8 +171,11 @@ static func build_scene(quest_id: String, stage: String, view: Dictionary, repla
 				hint = "还缺 " + short_text
 			after_lines = _handoff(quest_id, archived)
 		choices.append(_choice(label, "quest", args, true, hint))
-		if quest_id in ["MG01", "MG02"] and stage == "collect":
-			choices[0].label = AdoStory.UI["BTN.WHISTLE_CLAIM"] % int(entry.price) + " · 城镇代领" if quest_id == "MG01" else SevStory.UI["BTN.SCARF_CLAIM"] + " · " + cost_text(cost(quest_id, entry))
+		if stage == "collect":
+			match quest_id:
+				"MG01": choices[0].label = AdoStory.UI["BTN.WHISTLE_CLAIM"] % int(entry.price) + " · 城镇代领"
+				"MG02": choices[0].label = SevStory.UI["BTN.SCARF_CLAIM"] + " · " + cost_text(cost(quest_id, entry))
+				_: choices[0].label = "城镇代领 · " + label
 			var field: Dictionary = entry.field
 			var home: Array = script.scenes[2]
 			lines.append(_line("暮汀 · " + str(home[0]), home[1], field.statement + "\n" + _investigation_quote(field.quote, script.item)))

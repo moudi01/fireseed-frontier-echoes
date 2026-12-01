@@ -3,7 +3,7 @@
 from engine import Game, VERSION, require
 import region_space
 from expedition_peril import deployable
-from slice_view import (FINALE_AGLA_ACTIONS, FINALE_IDENTITY_ACTIONS, LOCAL_PROTECTION_ACTIONS,
+from slice_view import (FIELD_SITES, FINALE_AGLA_ACTIONS, FINALE_IDENTITY_ACTIONS, LOCAL_PROTECTION_ACTIONS,
                         REGIONAL_SIMPLE_OPTIONS, REGIONAL_SCOUT_EVENTS, finale_retry_town,
                         regional_field_event, scouting_blocker, valid_command)
 
@@ -47,14 +47,17 @@ class DeploymentGame(Game):
         if command == 'quest' and args == ['MG01', 'witness'] and 'ST-104' not in self.s['campaign']['facts']:
             super().dispatch(command, args)
             return '已核实铜哨证词。'
-        if command == 'clue' and args == ['locate', 'MG01', 'CONFIRM']:
-            require('MG01' not in self.s['original_recovery']['targets'],
-                    '已选现场取回，请前往旧岗亭。')
-            super().dispatch(command, args)
-            return '已支付原委托费用，现场取回地点已锁定为旧岗亭。'
-        if command == 'recover' and args == ['start', 'MG01', 'CONFIRM']:
-            super().dispatch(command, args)
-            return '已出发前往断誓堡垒旧岗亭。'
+        if command in ('clue', 'recover') and len(args) == 3 and args[1] in FIELD_SITES and args[2] == 'CONFIRM':
+            uid = args[1]
+            site = FIELD_SITES[uid]
+            if command == 'clue' and args[0] == 'locate':
+                require(uid not in self.s['original_recovery']['targets'], f'已选现场取回，请前往{site}。')
+                super().dispatch(command, args)
+                return f'已支付原委托费用，现场取回地点已锁定为{site}。'
+            if command == 'recover' and args[0] == 'start':
+                super().dispatch(command, args)
+                region = self.s['original_recovery']['targets'][uid]['anchor']['region']
+                return f'已出发前往{self.cat.regions[region]["name"]}{site}。'
         if command == 'quest' and args == ['MG01', 'collect', 'CONFIRM']:
             field = self.s['original_recovery']['targets'].get('MG01', {})
             require(field.get('status') != 'RECOVERED', '裂口铜哨已从旧岗亭取回。')

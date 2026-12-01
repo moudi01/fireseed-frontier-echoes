@@ -162,8 +162,8 @@ FIXED_ACTIONS = {
                *REGIONAL_FORTUNE_CHOICES},
     'agla': {('craft', 'CONFIRM')},
     'research': {('analyze', 'CONFIRM'), ('test', 'CONFIRM'), ('deliver', 'CONFIRM')},
-    'clue': {('locate', uid, 'CONFIRM') for uid in ('MG01', 'MG02')},
-    'recover': {('start', uid, 'CONFIRM') for uid in ('MG01', 'MG02')},
+    'clue': {('locate', uid, 'CONFIRM') for uid in HUNT_GENERALS},
+    'recover': {('start', uid, 'CONFIRM') for uid in HUNT_GENERALS},
     **{command: {request[1:] for request in PROTECTION_REQUESTS if request[0] == command}
        for command in ('event', 'case', 'water', 'medicine')},
     'route': {(route,) for route in ORDINARY_ROUTES},
@@ -2161,7 +2161,7 @@ def skill_book_view(game):
     return {'stock': stock, 'catalog': {key: book_info(key) for key in known}, 'members': rows}
 
 
-FIELD_SITES = {'MG01': '旧岗亭', 'MG02': '旧织坊'}
+FIELD_SITES = {'MG01': '旧岗亭', 'MG02': '旧织坊', 'MG03': '旧药站', 'MG04': '停用工具柜'}
 
 
 def original_recovery_attempt(game, attempt):
@@ -2178,24 +2178,26 @@ def original_recovery_attempt(game, attempt):
             'recovered': attempt['original_won'], 'settlement_id': attempt.get('settlement_id')}
 
 
-def original_field_view(game, uid, target, collected, price):
+def original_field_view(game, uid, target, collected):
+    from campaign import QUESTS
     import clues
     import recovery
 
     state = game.s
     bank = state['bank']
     site = FIELD_SITES[uid]
-    currency = 'copper' if uid == 'MG01' else 'fiber'
+    (currency, price), = QUESTS[uid]['cost'].items()
+    funds = bank if currency == 'copper' else state['warehouse']
+    unit = {'copper': '铜', 'fiber': '木纤', 'herb': '草药', 'iron': '铁料'}[currency]
     if collected:
-        locate_blocker = '裂口铜哨已取回。' if uid == 'MG01' else '缝补红围巾已取回。'
+        locate_blocker = QUESTS[uid]['item'] + '已取回。'
     elif target:
         locate_blocker = f'已支付原委托费用，并锁定{site}。'
     elif state['debug_tainted']:
         locate_blocker = '本存档无法办理正式原物委托。'
-    elif uid == 'MG02' and state['warehouse'].get('fiber', 0) < price:
-        locate_blocker = f'木纤不足（需{price}木纤，当前{state["warehouse"].get("fiber", 0)}）。'
-    elif uid == 'MG01' and bank['copper'] < price:
-        locate_blocker = f'铜币不足（需{price}铜，当前{bank["copper"]}）。'
+    elif funds.get(currency, 0) < price:
+        label = '铜币' if currency == 'copper' else unit
+        locate_blocker = f'{label}不足（需{price}{unit}，当前{funds.get(currency, 0)}）。'
     else:
         locate_blocker = ''
 
@@ -2250,7 +2252,7 @@ def whistle_view(game):
     collected = ({'day': collect['day'], 'copper': collect['paid']['copper'],
                   'source': 'field' if target and target['status'] == 'RECOVERED' else 'town'}
                  if stage == 'done' and collect else {})
-    field = original_field_view(game, 'MG01', target, stage == 'done', quest['cost']['copper']) if 'witness' in receipts else {}
+    field = original_field_view(game, 'MG01', target, stage == 'done') if 'witness' in receipts else {}
     witness = receipts.get('witness', {}).get('text', '')
     if witness and 'ST-104' not in campaign['facts']:
         witness = WHISTLE_WITNESS_UNNAMED
@@ -2280,7 +2282,7 @@ def scarf_view(game):
     price = quest['cost']['fiber']
     collect = receipts.get('collect', {})
     collected = dict(collect, source='field' if target and target['status'] == 'RECOVERED' else 'town') if collect else {}
-    field = original_field_view(game, 'MG02', target, stage == 'done', price) if 'witness' in receipts else {}
+    field = original_field_view(game, 'MG02', target, stage == 'done') if 'witness' in receipts else {}
     return {'stage': stage, 'name': quest['item'], 'price': price,
             'short': max(0, price - state['warehouse'].get('fiber', 0)),
             'record': receipts.get('record', {}).get('text', ''),
@@ -2311,11 +2313,14 @@ def later_evidence_view(game):
         cost = quest['cost']
         short = {key: amount - state['warehouse'].get(key, 0) for key, amount in cost.items()
                  if state['warehouse'].get(key, 0) < amount}
+        collect = receipts.get('collect', {})
+        collection = dict(collect, source='field' if target and target['status'] == 'RECOVERED' else 'town') if collect else {}
+        field = original_field_view(game, general_id, target, stage == 'done') if 'witness' in receipts else {}
         rows[general_id] = {'id': general_id, 'general': hunt_general(game, general_id)['human_name'],
                             'item': quest['item'], 'stage': stage, 'cost': cost, 'short': short,
                             'record': receipts.get('record', {}).get('text', ''),
                             'witness': receipts.get('witness', {}).get('text', ''),
-                            'collection': receipts.get('collect', {}),
+                            'collection': collection, 'field': field,
                             'field_location': target['source']['statement'] if target and stage == 'field' else ''}
     return rows
 
