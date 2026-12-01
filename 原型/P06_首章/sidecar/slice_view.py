@@ -36,6 +36,7 @@ BOOK_RESEARCH = {
     'SB-T02': ('远击研习', '每场胜利至少有一次一格以外的己方投射或术法命中，使敌人掉血或消耗敌方护盾。'),
     'SB-T03': ('战地照护', '每场胜利至少有一次己方主动治疗实际回血或主动护盾实际增加。'),
 }
+BOOK_CHOICE_SOURCES = ('ST-104', 'ST-303', *BOOK_RESEARCH)
 MOVE_ID = r'[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+'
 GEAR_ID = r'EQ-[0-9]{1,12}'
 GEAR_SLOTS = ('weapon', 'armor')
@@ -159,6 +160,7 @@ FIXED_ACTIONS = {
                *((option, eid) for eid, options in REGIONAL_SIMPLE_OPTIONS.items() for option in options),
                *REGIONAL_FORTUNE_CHOICES},
     'agla': {('craft', 'CONFIRM')},
+    'research': {('analyze', 'CONFIRM'), ('test', 'CONFIRM'), ('deliver', 'CONFIRM')},
     **{command: {request[1:] for request in PROTECTION_REQUESTS if request[0] == command}
        for command in ('event', 'case', 'water', 'medicine')},
     'route': {(route,) for route in ORDINARY_ROUTES},
@@ -221,10 +223,8 @@ def valid_command(command, args):
         if args[0] == 'deploy':
             return len(args) == 3 and args[2] in ('on', 'off')
         return len(args) == 4 and args[0] == 'place' and all(re.fullmatch(FINALE_COORDINATE, value) for value in args[2:])
-    if command == 'research':
-        return (tuple(args) in {('analyze', 'CONFIRM'), ('test', 'CONFIRM'), ('deliver', 'CONFIRM')}
-                or (len(args) == 3 and args[0] == 'correlate'
-                    and bool(re.fullmatch(MEMBER_ID, args[1])) and args[2] == 'CONFIRM'))
+    if command == 'research' and args[:1] == ['correlate']:
+        return len(args) == 3 and bool(re.fullmatch(MEMBER_ID, args[1])) and args[2] == 'CONFIRM'
     if command == 'facility':
         if len(args) == 5:
             return (args[0] == 'build' and args[1] in BUILDING_EFFECTS
@@ -258,7 +258,7 @@ def valid_command(command, args):
             return args[1] == 'clear' or bool(re.fullmatch(BOOK_ID, args[1]))
         if len(args) == 3 and args[:2] == ['task', 'accept']:
             return args[2] in BOOK_RESEARCH
-        if len(args) == 4 and args[0] == 'choice' and (args[1] in ('ST-104', 'ST-303') or args[1] in BOOK_RESEARCH):
+        if len(args) == 4 and args[0] == 'choice' and args[1] in BOOK_CHOICE_SOURCES:
             return bool(re.fullmatch(BOOK_ID, args[2])) and args[3] == 'CONFIRM'
         if len(args) < 3 or not re.fullmatch(MEMBER_ID, args[1]):
             return False
@@ -266,10 +266,11 @@ def valid_command(command, args):
         if args[0] in ('buy', 'learn'):
             return len(items) == 1 and bool(re.fullmatch(BOOK_ID, items[0]))
         if args[0] == 'equip':
-            return items == ['clear'] or (1 <= len(items) <= 2 and len(set(items)) == len(items)
-                                          and all(re.fullmatch(BOOK_ID, book) for book in items))
+            if len(items) == 1:
+                return items == ['clear'] or bool(re.fullmatch(BOOK_ID, items[0]))
+            return len(items) == 2 and len(set(args)) == len(args) and all(re.fullmatch(BOOK_ID, book) for book in items)
         if args[0] == 'queue':
-            return (1 <= len(items) <= 18 and len(set(items)) == len(items)
+            return (1 <= len(items) <= 18 and len(set(args)) == len(args)
                     and all(re.fullmatch(MOVE_ID, move) for move in items))
         if args[0] == 'auto':
             return len(items) == 2 and bool(re.fullmatch(MOVE_ID, items[0])) and items[1] in ('on', 'off')
@@ -283,7 +284,7 @@ def valid_command(command, args):
         return len(args) == 2 and bool(re.fullmatch(MEMBER_ID, args[0])) and args[1] in GEAR_SLOTS
     if command in ('heal', 'level_up', 'care'):
         return len(args) == 1 and bool(re.fullmatch(MEMBER_ID, args[0]))
-    if command in ('squad', 'stance'):
+    if command in ('deploy', 'squad', 'stance'):
         values = STANCES if command == 'stance' else ('on', 'off')
         return len(args) == 2 and bool(re.fullmatch(MEMBER_ID, args[0])) and args[1] in values
     if command == 'plan':
@@ -291,10 +292,9 @@ def valid_command(command, args):
                                      and all(re.fullmatch(PLAN_ID, plan) for plan in args))
     if command in ('move', 'interact'):
         return len(args) == 1 and args[0] in SITES
-    if command == 'deploy':
-        return len(args) == 2 and args[1] in ('on', 'off')
     if command == 'place':
-        return len(args) == 4 and all(re.fullmatch(r'-?\d{1,3}', x) for x in args[1:])
+        return (len(args) == 4 and bool(re.fullmatch(MEMBER_ID, args[0]))
+                and all(re.fullmatch(r'-?\d{1,3}', x) for x in args[1:]))
     if command == 'deploy_at':
         return (len(args) in (4, 5) and bool(re.fullmatch(MEMBER_ID, args[0]))
                 and all(re.fullmatch(r'-?\d{1,3}', x) for x in args[1:3]) and args[3] in set('012345')
@@ -913,6 +913,7 @@ def departure_cost(game):
 
 
 def _classify_site_type(game, details, site_id, is_prop=False):
+    """Classify both P06 map projections from the frozen runtime’s raw site data."""
     if is_prop:
         return 'observe'
     if site_id in ('I', 'X'):
@@ -2593,9 +2594,7 @@ def make_presentation(game, ledger, primary, *, battle_board=None, committed_sav
             board = {key: field[key] for key in map_fields}
             details = region_space.current(game)
             board['objects'] = [
-                {**obj, 'site_type': obj.get('site_type') or _classify_site_type(
-                    game, details, obj.get('site') if obj.get('command') else obj.get('id', ''),
-                    bool(obj.get('command')))}
+                {**obj, 'site_type': _classify_site_type(game, details, obj['id'], is_prop=bool(obj.get('command')))}
                 for obj in board.get('objects', [])
             ]
             binding = field['battle_binding']
