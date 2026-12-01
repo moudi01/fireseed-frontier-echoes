@@ -105,8 +105,18 @@ static func _reports(smoke, first: String) -> bool:
 	if not smoke._panel_has("当前出征预算 16 Cost · 战斗预算 12 Cost"):
 		return Shared._fail(smoke, "The archive still advertised the previous budget")
 	await smoke._capture("second-report")
+	if not await smoke._command("dialogue next") or not smoke._panel_has(Sev.STORY[ending][0]):
+		return Shared._fail(smoke, "Dismissing the short delivery receipt also discarded the chapter")
+	result = app.actions.get_node("ChapterResult")
+	var point: Vector2 = smoke._button_point(result._next)
+	smoke._mouse_motion(point, Vector2.ZERO, false)
+	smoke._mouse(point, true)
+	smoke._mouse(point, false)
+	await smoke.get_tree().process_frame
+	if not smoke._panel_has(Sev.STORY[ending][1]):
+		return Shared._fail(smoke, "The ending variant could not be read after the receipt was dismissed")
 	var version: int = app.client.frame.state_version
-	return await smoke._return_from_tasks("chapter") and not smoke._panel_has(Sev.UI["CH2.DLG.COMPLETE"]) and app.client.frame.state_version == version
+	return await smoke._press("chapter-result-close") and not smoke._panel_has(Sev.UI["CH2.DLG.COMPLETE"]) and app.client.frame.state_version == version
 
 
 static func _recall(smoke, path: String) -> bool:
