@@ -1,8 +1,10 @@
-"""Verify the embedded resource directory of a P06 Windows export."""
+"""Verify the embedded resources of a P06 Windows export."""
 from __future__ import annotations
 
 import argparse
 import configparser
+from dataclasses import dataclass
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -17,15 +19,23 @@ from package_godot_licenses import PackageError, embedded_pck, notice_payload
 
 PCK_V4_HEADER_BYTES = 104
 PACK_REL_FILEBASE = 1 << 1
+HASH_BLOCK_BYTES = 1 << 20
 UINT32 = struct.Struct("<I")
 DIRECTORY_HEADER = struct.Struct("<IQQ")
-DIRECTORY_ENTRY = struct.Struct("<QQ16xI")
+DIRECTORY_ENTRY = struct.Struct("<QQ16sI")
 INTERNAL_SCRIPTS = ("smoke.gd", "measure.gd", "ado_checks.gd", "shield_checks.gd", "spear_checks.gd")
 SCRIPT_FORM = r"\.gd(?:c|e|\.import|\.remap|\.uid)?"
 EDITOR_ONLY_SCRIPT = re.compile(
     r"(?:fortress_(?:flank|trench|watch)_ground|.+_preview)" + SCRIPT_FORM,
 )
-INTERNAL_ONLY_SCRIPT = re.compile(r"(?:smoke|measure|.+_checks)" + SCRIPT_FORM)
+INTERNAL_ONLY_SCRIPT = re.compile(r"(?:smoke(?:_.*)?|measure|.+_checks)" + SCRIPT_FORM)
+
+
+@dataclass(frozen=True)
+class PckEntry:
+    offset: int
+    size: int
+    md5: bytes
 
 
 def read_exact(stream: BinaryIO, size: int) -> bytes:
@@ -35,7 +45,7 @@ def read_exact(stream: BinaryIO, size: int) -> bytes:
     return data
 
 
-def read_directory(stream: BinaryIO, offset: int, pack_size: int) -> dict[str, tuple[int, int]]:
+def read_directory(stream: BinaryIO, offset: int, pack_size: int) -> dict[str, PckEntry]:
     # The v4 file base and directory offsets are relative to the PCK header.
     stream.seek(offset + 20)
     flags, file_base, directory_offset = DIRECTORY_HEADER.unpack(read_exact(stream, DIRECTORY_HEADER.size))
@@ -64,10 +74,10 @@ def read_directory(stream: BinaryIO, offset: int, pack_size: int) -> dict[str, t
             raise PackageError(f"PCK 资源路径无效：{path!r}")
         if path in entries:
             raise PackageError(f"PCK 资源重复：{path}")
-        relative, size, entry_flags = DIRECTORY_ENTRY.unpack(read_exact(stream, DIRECTORY_ENTRY.size))
+        relative, size, md5, entry_flags = DIRECTORY_ENTRY.unpack(read_exact(stream, DIRECTORY_ENTRY.size))
         if entry_flags or file_base + relative + size > directory_offset:
             raise PackageError(f"PCK 资源边界或类型无效：{path}")
-        entries[path] = (offset + file_base + relative, size)
+        entries[path] = PckEntry(offset + file_base + relative, size, md5)
 
     padding = end - stream.tell()
     if padding > 7 or any(read_exact(stream, padding)):
@@ -75,21 +85,41 @@ def read_directory(stream: BinaryIO, offset: int, pack_size: int) -> dict[str, t
     return entries
 
 
-def require_resource(stream: BinaryIO, entries: dict[str, tuple[int, int]], path: str) -> None:
-    if path in entries and entries[path][1] > 0:
+def verify_resource_hashes(stream: BinaryIO, entries: dict[str, PckEntry]) -> None:
+    # Godot stores a checksum for the unpadded payload of every entry, including empty files.
+    for path, entry in sorted(entries.items(), key=lambda item: item[1].offset):
+        stream.seek(entry.offset)
+        remaining = entry.size
+        digest = hashlib.md5(usedforsecurity=False)
+        while remaining:
+            block = stream.read(min(HASH_BLOCK_BYTES, remaining))
+            if not block:
+                raise PackageError(f"PCK 资源数据被截断：{path}")
+            digest.update(block)
+            remaining -= len(block)
+        if digest.digest() != entry.md5:
+            raise PackageError(f"PCK 资源 MD5 不符：{path}")
+
+
+def require_resource(stream: BinaryIO, entries: dict[str, PckEntry], path: str) -> None:
+    entry = entries.get(path)
+    if entry is not None and entry.size > 0:
         return
     remap = path + ".remap"
-    offset, size = entries.get(remap, (0, 0))
-    if not 0 < size <= 65536:
+    entry = entries.get(remap)
+    if entry is None or not 0 < entry.size <= 65536:
         raise PackageError(f"PCK 缺少资源：{path}")
-    stream.seek(offset)
+    stream.seek(entry.offset)
     config = configparser.ConfigParser(interpolation=None)
     try:
-        config.read_string(read_exact(stream, size).decode("utf-8"))
+        config.read_string(read_exact(stream, entry.size).decode("utf-8"))
         target = json.loads(config.get("remap", "path"))
     except (configparser.Error, json.JSONDecodeError) as error:
         raise PackageError(f"PCK 资源映射无效：{remap}") from error
-    if not isinstance(target, str) or not target.startswith("res://") or not entries.get(target[6:], (0, 0))[1]:
+    target_entry = None
+    if isinstance(target, str) and target.startswith("res://"):
+        target_entry = entries.get(target.removeprefix("res://"))
+    if target_entry is None or target_entry.size == 0:
         raise PackageError(f"PCK 资源映射目标缺失：{remap} → {target!r}")
     if path.endswith(".gd") and target not in (f"res://{path}c", f"res://{path}e"):
         raise PackageError(f"PCK 脚本映射指向意外资源：{remap} → {target!r}")
@@ -107,7 +137,9 @@ def verify(exe: Path, release_clean: bool, list_paths: bool) -> dict:
     pck = embedded_pck(exe, metadata["p06_windows_template"])
     with exe.open("rb") as stream:
         entries = read_directory(stream, pck["offset"], pck["bytes"])
-        if not entries.get("project.binary", (0, 0))[1]:
+        verify_resource_hashes(stream, entries)
+        project = entries.get("project.binary")
+        if project is None or project.size == 0:
             raise PackageError("PCK 缺少 project.binary")
         for path in ("main.gd", "main.tscn"):
             require_resource(stream, entries, path)
