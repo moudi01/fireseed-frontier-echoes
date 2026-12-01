@@ -82,7 +82,8 @@ const WHISTLE_TIPS := {
 }
 
 const CLOCKMAKER_NO_TESTIMONY := "修钟匠把泛黄的寄存单按在柜台上：「阿铎把哨口吹裂了也舍不得换。要见着他，替我问问那半斤修表油。」"
-const CLOCKMAKER_VERIFIED := "修钟匠朝你抬了抬下巴：「阿铎那枚裂口铜哨，你已经问过来历了。动身前记得把哨子带上。」"
+const CLOCKMAKER_VERIFIED := "修钟匠朝你抬了抬下巴：「阿铎那枚裂口铜哨，你已经问过来历了。要我代领，还是你照寄存单自己去？」"
+const CLOCKMAKER_LOCATED := "修钟匠指着寄存单上的柜号：「裂口铜哨还在旧岗亭。单子收好，照这个柜号去找。」"
 const CLOCKMAKER_ACQUIRED := "修钟匠瞥见你腰袋边的旧哨绳：「哨子在你这儿就好。见着阿铎，替我问他还欠不欠半斤修表油。」"
 
 
@@ -99,6 +100,7 @@ static func whistle_tip(stage: String, price: int) -> String:
 static func clockmaker_line(stage: String) -> String:
 	match stage:
 		"record", "witness": return CLOCKMAKER_NO_TESTIMONY
-		"collect", "field": return CLOCKMAKER_VERIFIED
+		"collect": return CLOCKMAKER_VERIFIED
+		"field": return CLOCKMAKER_LOCATED
 		"done": return CLOCKMAKER_ACQUIRED
 	return ""

@@ -1275,6 +1275,9 @@ func _display_location() -> String:
 		return "暮汀   /   行动日 %d   /   补给 %d" % [int(view.get("day", 0)), int(view.get("supply", 0))]
 	if phase == "MISSING_SEARCH":
 		return "失联调查   /   计划第 %d 日归城" % int(view.rescue.active.returns_on)
+	var investigation: Dictionary = view.get("whistle_recovery", {})
+	if phase == "BATTLE" and investigation.get("state") == "battle":
+		return "%s   /   战斗第 %d 拍" % [investigation.site_name, int(view.battle_view.tick)]
 	var site := str(view.get("site", ""))
 	var label := "巡队转运点" if site == "RESCUE" else _site_name(site, "已探索道路")
 	if phase == "EXPLORE" and view.get("route", {}).get("contact_pending", false):
@@ -1578,6 +1581,8 @@ func _render() -> void:
 		region = str(view.rescue.active.get("origin_region", ""))
 		if region.is_empty():
 			region = "失联调查"
+	elif phase == "BATTLE" and view.get("whistle_recovery", {}).get("state") == "battle":
+		region = view.whistle_recovery.region_name
 	elif view.get("site") == "RESCUE":
 		region = "巡队转运点"
 	elif region.is_empty():
@@ -3645,12 +3650,22 @@ func _town_event_active() -> bool:
 	return not _town_event_quest.is_empty()
 
 
+func _town_evidence_scene(quest_id: String, stage: String, replay := false) -> Dictionary:
+	var scene := TownQuestScripts.build_scene(quest_id, stage, view, replay)
+	for choice: Dictionary in scene.get("choices", []):
+		if choice.command == "recover" and not choice.enabled:
+			var team_hint := _rescue_team_hint(choice.hint)
+			if not team_hint.is_empty():
+				choice.hint = "队伍整备 · " + team_hint
+	return scene
+
+
 func _open_town_event(quest_id: String) -> void:
 	if _town_event_active() or client.busy or client.blocked or settings_open or not confirmation.is_empty():
 		return
 	var stage: String = TownQuestScripts.evidence(quest_id, view).get("stage", "")
 	var replay := stage == "done" or (stage == "field" and quest_id != "MG01")
-	var scene := TownQuestScripts.build_scene(quest_id, stage, view, replay)
+	var scene := _town_evidence_scene(quest_id, stage, replay)
 	if scene.is_empty():
 		return
 	_town_event_quest = quest_id
@@ -3667,7 +3682,7 @@ func _select_town_event_choice(action: Dictionary) -> void:
 	if not _town_event_pending.is_empty() or client.busy or client.blocked or not action.enabled:
 		return
 	var stage: String = TownQuestScripts.evidence(_town_event_quest, view).get("stage", "")
-	var scene := TownQuestScripts.build_scene(_town_event_quest, stage, view)
+	var scene := _town_evidence_scene(_town_event_quest, stage)
 	if not scene.get("choices", []).any(func(choice: Dictionary) -> bool:
 		return choice.command == action.command and choice.args == action.args and choice.enabled):
 		_town_event.show_error("条件已变化，请核对后再选择。", scene)
@@ -3692,7 +3707,7 @@ func _finish_town_event_request() -> void:
 		_: advanced = stage == {"record": "witness", "witness": "collect", "collect": "done"}.get(request.stage)
 	if int(client.frame.get("state_version", -1)) <= request.version or not advanced:
 		var message := _town_notice_error if not _town_notice_error.is_empty() else "委托未推进，请核对条件后重试。"
-		var scene := TownQuestScripts.build_scene(_town_event_quest, request.stage, view)
+		var scene := _town_evidence_scene(_town_event_quest, request.stage)
 		_clear_town_notice()
 		_town_event.show_error(message, scene)
 		return
@@ -6802,7 +6817,7 @@ func _update_combat_actions(snapshot: Dictionary) -> void:
 	var finale: Dictionary = view.get("finale", {})
 	_battle_heading.text = "战报" if _battle_log_open else ("转运点救援" if not target.is_empty() else "")
 	if not _battle_log_open and view.get("whistle_recovery", {}).get("state") == "battle":
-		_battle_heading.text = "断誓堡垒 · 旧岗亭调查"
+		_battle_heading.text = "%s · %s调查" % [view.whistle_recovery.region_name, view.whistle_recovery.site_name]
 	if not _battle_log_open and not finale.is_empty():
 		_battle_heading.text = _finale_battle_title(finale.stage)
 	command_buttons["flee CONFIRM"].visible = finale.is_empty()
