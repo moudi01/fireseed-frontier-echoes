@@ -8,7 +8,7 @@
 字体　界面按名称查询系统已安装的 Microsoft YaHei UI、Noto Sans CJK SC、PingFang SC、Noto Serif CJK SC、Source Han Serif SC、SimSun、KaiTi。游戏素材中无独立字体文件；引擎自带组件见随包版权表。
 运行时　Godot 引擎与内置组件正文在 licenses/godot-4.7.2/；独立 Python 运行时许可在 sidecar/runtime/LICENSE.txt。
 
-【菜单细节图｜恢复包 workflow-15-p06-textures-06df3e0.zip；接入 player_menu_presentation.gd。工程原件已对应，原图制作来源及分发许可待补。】
+【菜单细节图｜恢复包 workflow-15-p06-textures-06df3e0.zip；接入 player_menu_presentation.gd。项目内生成原图及无损转换已核，编辑所用参考图权利及当时适用协议待核。】
 b3ff2af3fd2e3f7efad5be5fa1474a108ef10dee6be4618df14ac8c8862e1aed  assets/menu/frontier_keep_watch_detail.webp
 
 【暮汀设施｜项目本地 Blender 模型和图集。build_town_facilities.py，#10 记录 7157481238。】
