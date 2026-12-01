@@ -3,8 +3,10 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import runpy
 import shutil
+import sys
 
 
 BASE_SHA = 'cf1d1e0d273a0c0bdeb4a0bcaa8eb58e65e42d4970551bf8ba2404f1a29f069b'
@@ -56,6 +58,16 @@ def replace(text, before, after):
     if text.count(before) != 1:
         raise ValueError(f'Unexpected P03 source near {before!r}')
     return text.replace(before, after)
+
+
+def schema_character_class(alphabet, runs):
+    """Encode Python's Unicode character classes as portable JSON Schema regex ranges."""
+    ranges = []
+    for match in re.finditer(runs, alphabet):
+        first = re.escape(alphabet[match.start()])
+        last = re.escape(alphabet[match.end() - 1])
+        ranges.append(first if first == last else f'{first}-{last}')
+    return '[' + ''.join(ranges) + ']'
 
 
 def stage(source, output, release_id=None):
@@ -217,6 +229,8 @@ def stage(source, output, release_id=None):
     view = runpy.run_path(str(Path(__file__).with_name('slice_view.py')))
     commands, tutorial, sites = view['COMMANDS'], view['TUTORIAL'], view['SITES']
     schema['properties']['command']['enum'] = sorted(commands)
+    # No command accepts line feeds. Some regex engines match $ before a final LF.
+    schema['properties']['args']['items']['not'] = {'pattern': '\n'}
     schema['properties']['inline_presentation'] = {'type': 'boolean'}
     schema['properties']['battle_board'] = {'type': 'string', 'pattern': '^[A-Za-z0-9:_-]{1,80}$'}
     schema.setdefault('dependentSchemas', {})['battle_board'] = {
@@ -235,10 +249,16 @@ def stage(source, output, release_id=None):
         'prefixItems': [*({'const': part} for part in view['REGIONAL_CLEANSE']),
                         {'type': 'string', 'pattern': '^' + view['JOURNEY_CONDITION_ID'] + '$'}],
     }]}
-    coordinate = {'pattern': r'^-?\d{1,3}$'}
+    alphabet = ''.join(map(chr, range(sys.maxunicode + 1)))
+    digit = schema_character_class(alphabet, r'\d+')
+    coordinate = {'pattern': '^-?' + digit + '{1,3}$'}
     member = {'pattern': '^' + view['MEMBER_ID'] + '$'}
     batch = {'pattern': '^' + view['BATCH_ID'] + '$'}
     finale_coordinate = {'pattern': '^' + view['FINALE_COORDINATE'] + '$'}
+    constraints['research'] = {'anyOf': [
+        constraints['research'],
+        {'prefixItems': [{'const': 'correlate'}, member, {'const': 'CONFIRM'}], 'minItems': 3, 'maxItems': 3},
+    ]}
     constraints['finale'] = {'anyOf': [
         {'enum': sorted(view['FINALE_FIXED_ACTIONS'])},
         {'prefixItems': [{'const': 'executor'}, member], 'minItems': 2, 'maxItems': 2},
@@ -264,8 +284,8 @@ def stage(source, output, release_id=None):
         {'prefixItems': [{'const': 'escort'}, member, {'const': 'CONFIRM'}], 'minItems': 3, 'maxItems': 3},
     ]}
     for action, arguments in [('move', [{'enum': sorted(sites)}]), ('interact', [{'enum': sorted(sites)}]),
-                              ('walkto', [coordinate, coordinate]), ('place', [{}, coordinate, coordinate, coordinate]),
-                              ('deploy', [{}, {'enum': ['on', 'off']}]),
+                              ('walkto', [coordinate, coordinate]), ('place', [member, coordinate, coordinate, coordinate]),
+                              ('deploy', [member, {'enum': ['on', 'off']}]),
                               ('squad', [member, {'enum': ['on', 'off']}]),
                               ('stance', [member, {'enum': sorted(view['STANCES'])}]),
                               ('heal', [member]), ('level_up', [member]), ('care', [member]),
@@ -276,7 +296,7 @@ def stage(source, output, release_id=None):
     move = {'pattern': '^' + view['MOVE_ID'] + '$'}
     constraints['book'] = {'anyOf': [
         {'enum': [['claim'], ['drop']]},
-        {'prefixItems': [{'const': 'choice'}, {'enum': ['ST-104', *view['BOOK_RESEARCH']]}, book, {'const': 'CONFIRM'}],
+        {'prefixItems': [{'const': 'choice'}, {'enum': list(view['BOOK_CHOICE_SOURCES'])}, book, {'const': 'CONFIRM'}],
          'minItems': 4, 'maxItems': 4},
         {'prefixItems': [{'const': 'task'}, {'const': 'accept'}, {'enum': list(view['BOOK_RESEARCH'])}],
          'minItems': 3, 'maxItems': 3},
@@ -285,7 +305,7 @@ def stage(source, output, release_id=None):
         {'prefixItems': [{'const': 'equip'}, member, {'const': 'clear'}], 'minItems': 3, 'maxItems': 3},
         {'prefixItems': [{'const': 'equip'}, member, book], 'minItems': 3, 'maxItems': 3},
         {'prefixItems': [{'const': 'equip'}, member, book, book], 'minItems': 4, 'maxItems': 4, 'uniqueItems': True},
-        {'prefixItems': [{'const': 'queue'}, member], 'items': move, 'minItems': 3, 'maxItems': 20},
+        {'prefixItems': [{'const': 'queue'}, member], 'items': move, 'minItems': 3, 'maxItems': 20, 'uniqueItems': True},
         {'prefixItems': [{'const': 'auto'}, member, move, {'enum': ['on', 'off']}], 'minItems': 4, 'maxItems': 4},
         {'prefixItems': [{'const': 'main'}, member, {'anyOf': [{'enum': ['AUTO', 'BASIC']}, move]}],
          'minItems': 3, 'maxItems': 3},
@@ -294,7 +314,7 @@ def stage(source, output, release_id=None):
                               'minItems': 2, 'maxItems': 2}
     constraints['plan'] = {'anyOf': [
         {'enum': [['clear']]},
-        {'items': {'type': 'string', 'pattern': '^' + view['PLAN_ID'] + '$'},
+        {'items': {'type': 'string', 'pattern': '^' + view['PLAN_ID'].replace(r'\d', digit) + '$'},
          'minItems': 1, 'maxItems': 3, 'uniqueItems': True},
     ]}
     placement_args = [member, coordinate, coordinate, {'enum': list('012345')}, member]
@@ -306,12 +326,13 @@ def stage(source, output, release_id=None):
          'minItems': 4, 'maxItems': 4},
     ]}
     build_order = {'pattern': '^' + view['BUILD_ORDER_ID'] + '$'}
+    order_id = {'pattern': '^' + schema_character_class(alphabet, r'[\w-]+') + '{1,64}$'}
     constraints['facility'] = {'anyOf': [
         {'prefixItems': [{'const': 'build'}, {'enum': list(view['BUILDING_EFFECTS'])}, {'const': '1'},
                          build_order, {'const': 'CONFIRM'}], 'minItems': 5, 'maxItems': 5},
         {'prefixItems': [{'const': 'build'}, {'enum': list(view['MULTILEVEL_BUILDINGS'])}, {'enum': ['2', '3']},
                          build_order, {'const': 'CONFIRM'}], 'minItems': 5, 'maxItems': 5},
-        {'prefixItems': [{'enum': list(view['CONSTRUCTION_ACTIONS'])}, {'minLength': 1, 'maxLength': 64},
+        {'prefixItems': [{'enum': list(view['CONSTRUCTION_ACTIONS'])}, order_id,
                          {'const': 'CONFIRM'}], 'minItems': 3, 'maxItems': 3},
     ]}
     service_id = {'pattern': '^' + view['SERVICE_ORDER_ID'] + '$'}
@@ -334,6 +355,8 @@ def stage(source, output, release_id=None):
          'minItems': 2, 'maxItems': 2},
     ]}
     constraints['supply'] = {'enum': [['commission', key] for key in (*view['MATERIAL_GOALS'], 'off')]}
+    if constraints.keys() != commands:
+        raise ValueError(f'P06 command/schema mismatch: {sorted(commands ^ constraints.keys())}')
     schema['allOf'] = [{'if': {'properties': {'command': {'const': command}}},
                          'then': {'properties': {'args': rule}}} for command, rule in constraints.items()]
     schema_path.write_text(json.dumps(schema, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
