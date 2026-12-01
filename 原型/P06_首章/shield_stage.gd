@@ -40,7 +40,7 @@ signal explore_pipeline_ready
 const COMMANDER_EXPLORE_MODEL := "res://assets/heroes/H07_Runtime.glb"
 const COMMANDER_DEDICATED_MODEL := "res://assets/commander/Commander_Runtime.glb"
 const COMMANDER_EXPLORE_ID := "__explore_commander__"
-const MODEL_PATH := Profiles.SHIELD_MODEL
+const MODEL_PATH: String = Profiles.STANDARD.S01.model
 const ADO_PATH := Profiles.ADO_MODEL
 const FORTRESS := Profiles.FORTRESS
 const ADO_ASSET := Profiles.ADO_ASSET
@@ -216,7 +216,8 @@ func _ready() -> void:
 func _prepare_shield(source: PackedScene) -> void:
 	if source == null:
 		return
-	travel_library = Actor.in_place_travel(source, Profiles.STANDARD.S01.clips.travel)
+	var profile: Dictionary = Profiles.STANDARD.S01
+	travel_library = Actor.in_place_travel(source, profile.clips.travel, profile.get("require_root_track", true))
 	if travel_library == null:
 		push_error("P06 shield has no advance Root position track")
 		return
@@ -1243,7 +1244,7 @@ func _update_actor(row: Dictionary, restore: bool, preview := false, relocated :
 		var profile_attachment: bool = profile_assets and profile.get("stagger", false)
 		var started := Time.get_ticks_usec() if profile_attachment else 0
 		var assembly: String = profile.get("assembly", "standard")
-		var scene: PackedScene = model if assembly == "shield" else \
+		var scene: PackedScene = model if profile.model == MODEL_PATH else \
 			_load_scene(profile.model, profile.get("background", profile.get("prefetch", false)))
 		if scene == null:
 			return
@@ -1300,7 +1301,7 @@ func _mount_actor(parent: Node, kind: String, scene: PackedScene) -> Node3D:
 	var constructor: Script = profile.script
 	var pawn: Node3D = constructor.new()
 	parent.add_child(pawn)
-	var library: AnimationLibrary = travel_library if kind == "S01" else actor_travels.get(kind)
+	var library: AnimationLibrary = travel_library if kind == "S01" and scene == model else actor_travels.get(kind)
 	if pawn.assemble_board(scene, library, kind, profile):
 		return pawn
 	pawn.queue_free()
