@@ -42,14 +42,24 @@ func _run() -> void:
 	stage.size = Vector2(800, 600)
 	stage.set_geometry({Vector2i(0, 0): Vector2(360, 300), Vector2i(1, 0): Vector2(440, 300),
 		Vector2i(0, 1): Vector2(400, 360)}, 42.0)
+	var examples := {}
 	for family: String in ["S01", "H02"]:
-		var kind := "CHECK_CONFIG_" + family
 		var profile: Dictionary = Profiles.entries[family].duplicate(true)
 		profile.model = Profiles.entries.S02.model
 		profile.clips = Profiles.entries.S02.clips.duplicate(true)
 		profile.clips.block = profile.clips.stop
 		profile.require_root_track = false
 		profile.prefetch_travel = true
+		examples["CHECK_CONFIG_" + family] = profile
+
+	# A distinct PackedScene may legitimately reuse all of the original clip names.
+	var same_clips: Dictionary = Profiles.entries.S01.duplicate(true)
+	var alternate := (load(same_clips.model) as PackedScene).duplicate() as PackedScene
+	alternate.take_over_path("user://actor-profile-test-shield.tscn")
+	same_clips.model = alternate.resource_path
+	examples.CHECK_CONFIG_SAME_CLIPS = same_clips
+	for kind: String in examples:
+		var profile: Dictionary = examples[kind]
 		Profiles.entries[kind] = profile
 		var failure := _check_configured_actor(stage, kind, profile)
 		Profiles.entries.erase(kind)
