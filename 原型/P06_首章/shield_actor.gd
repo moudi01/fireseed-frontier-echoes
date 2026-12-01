@@ -1,5 +1,6 @@
 extends "res://base_actor.gd"
 
+const SHIELD_MODEL := "res://assets/S01-M_Shield_Feedback.glb"
 const GUARD := "ShieldGuard"
 const MOVE := "ShieldAdvance"
 const STOP := "ShieldStop"
@@ -186,8 +187,8 @@ func react(clip: String, lag: float, reduced_motion: bool) -> void:
 	match clip:
 		BLOCK:
 			reaction_clip = hit_clip if block_clip.is_empty() else block_clip
-			if block_clip == BLOCK:
-				# The shipped ShieldBlock starts before the shield reaches its guard pose.
+			if block_clip == BLOCK and model.scene_file_path == SHIELD_MODEL:
+				# Only the original shield asset anticipates this pose by 0.14 seconds.
 				entry = minf(0.14, player.get_animation(block_clip).length)
 		HIT:
 			reaction_clip = hit_clip

@@ -25,7 +25,7 @@ const GoblinCrossbow = preload("res://goblin_crossbow_actor.gd")
 
 const ASSETS := "res://assets/"
 const ENEMIES := ASSETS + "enemies/"
-const SHIELD_MODEL := ASSETS + "S01-M_Shield_Feedback.glb"
+const SHIELD_MODEL := Actor.SHIELD_MODEL
 const FORTRESS := ASSETS + "fortress/"
 const ADO_ASSET := "MG01_Board.glb"
 const ADO_MODEL := FORTRESS + ADO_ASSET
