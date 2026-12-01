@@ -98,8 +98,9 @@ func _check_configured_actor(stage: Node, kind: String, profile: Dictionary) -> 
 	if pawn.motion == null:
 		return "Configured actor received no guard reaction: " + kind
 	pawn.motion.custom_step(0.01)
-	if played != [clips.block] or pawn.player.assigned_animation != clips.block:
-		return "Configured actor did not play its mapped block: " + kind
+	if played != [clips.block] or pawn.player.assigned_animation != clips.block \
+			or not is_zero_approx(pawn.player.current_animation_position):
+		return "Configured actor did not play its mapped block from the start: " + kind
 	var consumed: int = stage.audit.events
 	stage.apply(frame, false)
 	if stage.audit.events != consumed or played != [clips.block]:
