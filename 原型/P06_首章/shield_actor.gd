@@ -186,7 +186,8 @@ func react(clip: String, lag: float, reduced_motion: bool) -> void:
 	match clip:
 		BLOCK:
 			reaction_clip = hit_clip if block_clip.is_empty() else block_clip
-			if not block_clip.is_empty():
+			if block_clip == BLOCK:
+				# The shipped ShieldBlock starts before the shield reaches its guard pose.
 				entry = minf(0.14, player.get_animation(block_clip).length)
 		HIT:
 			reaction_clip = hit_clip
