@@ -13,6 +13,8 @@ func verify(app: Control) -> String:
 		return "Frozen spear evidence is unavailable"
 	var stage = app.board.stage
 	await get_tree().process_frame
+	# This standalone battle borrows the stage from the paused town screen.
+	stage.set_paused(false)
 	var center: Vector2 = stage.size / 2.0
 	stage.set_geometry({
 		Vector2i(3, 2): center + Vector2(0, 60), Vector2i(3, 3): center,
@@ -22,12 +24,17 @@ func verify(app: Control) -> String:
 		var record: Dictionary = source.cases["m01_" + branch]
 		var start: Dictionary = record.events[0]
 		var frame := _frame(branch)
+		# Native builds attach both imported actors asynchronously before consuming a live event.
+		var deadline := Time.get_ticks_msec() + 6000
 		stage.apply(frame, true)
+		while not (stage.actors.has("P") and stage.actors.has("Target")) and Time.get_ticks_msec() < deadline:
+			await get_tree().process_frame
+			stage.apply(frame, true)
+		if not stage.actors.has("P") or not stage.actors.has("Target"):
+			return "Imported spear or target instance is missing: " + branch
 		frame["tick"] = start.tick
 		frame["events"] = [start]
 		stage.apply(frame, false)
-		if not stage.actors.has("P"):
-			return "Imported spear instance is missing"
 		var pawn = stage.actors.P.node
 		var origin: Vector3 = pawn.position
 		await get_tree().create_timer(0.50).timeout

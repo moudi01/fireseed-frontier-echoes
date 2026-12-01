@@ -8295,7 +8295,7 @@ func _town_selected_deployment(member: Dictionary, cells: Array, home: bool, par
 		_inspection_section_button(attributes, "装备", "gear")
 	if not _contact_shell() and (int(member.get("heal_cost", 0)) > 0 or int(member.get("injury_days", 0)) > 0):
 		_inspection_section_button(attributes, "伤护", "care")
-	if not _contact_shell() and not home and view.get("complete", false):
+	if not home and view.get("complete", false):
 		_inspection_section_button(attributes, "姿态", "stance")
 
 	var edits := HBoxContainer.new()
