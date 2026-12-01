@@ -26,6 +26,10 @@ var _visual: Node3D
 var _base_yaw_offset := 0.0
 
 
+func assemble_board(scene: PackedScene, travel_library: AnimationLibrary, kind: String, profile: Dictionary) -> bool:
+	return assemble_hero(scene, travel_library, kind, profile)
+
+
 func assemble_hero(scene: PackedScene, travel_library: AnimationLibrary, kind: String, profile: Dictionary) -> bool:
 	hero_kind = kind
 	if not super.assemble(scene, travel_library, profile):

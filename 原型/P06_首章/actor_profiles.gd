@@ -19,16 +19,8 @@ const Mg03 = preload("res://mg03_actor.gd")
 const Mg04 = preload("res://mg04_actor.gd")
 const Demon = preload("res://demon_actor.gd")
 const Admin = preload("res://admin_actor.gd")
-const AdminGuards = preload("res://admin_guard_profiles.gd")
+const EnemyCast = preload("res://enemy_cast_actor.gd")
 const En02 = preload("res://en02_actor.gd")
-const En02Profile = preload("res://en02_profile.gd")
-const En05Profile = preload("res://en05_profile.gd")
-const En07Profile = preload("res://en07_profile.gd")
-const El04Profile = preload("res://el04_profile.gd")
-const En08Profile = preload("res://en08_profile.gd")
-const En15Profile = preload("res://en15_profile.gd")
-const En19Profile = preload("res://en19_profile.gd")
-const En20Profile = preload("res://en20_profile.gd")
 const GoblinCrossbow = preload("res://goblin_crossbow_actor.gd")
 
 const ASSETS := "res://assets/"
@@ -75,6 +67,131 @@ const STANDARD := {
 		"contact_height": 2.70, "prefetch": true, "background": false},
 }
 
+const EL04_SWEEP_CLIPS := {
+	"raise": "EL04SweepRaise",
+	"hold": "EL04SweepHold",
+	"release": "EL04SweepRelease",
+	"cancel": "EL04SweepCancel",
+}
+
+const EL04_STEP_CLIPS := {
+	"raise": "EL04StepRaise",
+	"hold": "EL04StepHold",
+	"release": "EL04StepRelease",
+	"cancel": "EL04StepCancel",
+}
+
+# These enemies share the ENxx/ELxx Board model and base clip naming convention.
+const CAST_ENEMIES := {
+	"EN02": {
+		"script": En02, "assembly": "charge",
+		"head_height": 1.24,
+		"contact_height": 1.36,
+		"move": En02.MOVE_ID,
+		"skill_clips": {
+			"raise": "EN02ChargeRaise",
+			"hold": "EN02ChargeHold",
+			"release": "EN02ChargeRelease",
+			"cancel": "EN02ChargeCancel",
+			"shell_seam": "EN02ShellSeam",
+		},
+	},
+	"EN05": {
+		"head_height": 0.72,
+		"contact_height": 0.92,
+		"skill_clips": {
+			"raise": "EN05ArcRaise",
+			"hold": "EN05ArcHold",
+			"release": "EN05ArcRelease",
+			"cancel": "EN05ArcCancel",
+		},
+	},
+	"EN07": {
+		"head_height": 1.56,
+		"contact_height": 1.68,
+		"skill_clips": {
+			"raise": "EN07SweepRaise",
+			"hold": "EN07SweepHold",
+			"release": "EN07SweepRelease",
+			"cancel": "EN07SweepCancel",
+		},
+	},
+	"EN08": {
+		"head_height": 1.12,
+		"contact_height": 1.24,
+		"skill_clips": {
+			"raise": "EN08VeilRaise",
+			"hold": "EN08VeilHold",
+			"release": "EN08VeilRelease",
+			"cancel": "EN08VeilCancel",
+		},
+	},
+	"EN15": {
+		"head_height": 1.68,
+		"contact_height": 1.80,
+		"skill_clips": {
+			"raise": "EN15ChoirRaise",
+			"hold": "EN15ChoirHold",
+			"release": "EN15ChoirRelease",
+			"cancel": "EN15ChoirCancel",
+		},
+	},
+	"EN16": {
+		"assembly": "admin_guard",
+		"head_height": 1.66,
+		"contact_height": 1.78,
+		"skill_clips": {
+			"raise": "EN16PulseRaise",
+			"hold": "EN16PulseHold",
+			"release": "EN16PulseRelease",
+			"cancel": "EN16PulseCancel",
+		},
+	},
+	"EN18": {
+		"assembly": "admin_guard",
+		"head_height": 1.62,
+		"contact_height": 1.74,
+		"skill_clips": {
+			"raise": "EN18ClampRaise",
+			"hold": "EN18ClampHold",
+			"release": "EN18ClampRelease",
+			"cancel": "EN18ClampCancel",
+		},
+	},
+	"EN19": {
+		"head_height": 1.18,
+		"contact_height": 1.30,
+		"skill_clips": {
+			"raise": "EN19FlankRaise",
+			"hold": "EN19FlankHold",
+			"release": "EN19FlankRelease",
+			"cancel": "EN19FlankCancel",
+		},
+	},
+	"EN20": {
+		"script": GoblinCrossbow,
+		# Local clip time at the authored recoil marker.
+		"bolt_release_time": 0.153,
+		"head_height": 1.24,
+		"contact_height": 1.36,
+		"muzzle_socket": "CrossbowMuzzle",
+		"skill_clips": {
+			"raise": "EN20PinRaise",
+			"hold": "EN20PinHold",
+			"release": "EN20PinRelease",
+			"cancel": "EN20PinCancel",
+		},
+	},
+	"EL04": {
+		"head_height": 1.76,
+		"contact_height": 1.88,
+		"move": "EN07-A",
+		"skill_clips": EL04_SWEEP_CLIPS,
+		"step_clips": EL04_STEP_CLIPS,
+		"move_clips": {"EN07-A": EL04_SWEEP_CLIPS, "EL04-B": EL04_STEP_CLIPS},
+	},
+}
+
 # Presentation only. Move and pending keys come from the existing battle view.
 const TARGETED := {
 	"M02": {
@@ -101,36 +218,18 @@ const HERO_CLIPS := {"guard": "HeroIdle", "travel": "HeroWalk", "stop": "HeroSto
 
 
 static var entries: Dictionary = _build_entries()
+static var GENERAL_CAST_MOVES: Dictionary = _build_general_cast_moves()
 
 
 static func _build_entries() -> Dictionary:
 	var result := STANDARD.duplicate()
-	var charger := En02Profile.entry(En02)
-	charger["assembly"] = "charge"
-	result["EN02"] = charger
-	var eel := En05Profile.entry(Admin)
-	eel["assembly"] = "enemy_cast"
-	result["EN05"] = eel
-	var heron := En07Profile.entry(Admin)
-	heron["assembly"] = "enemy_cast"
-	result["EN07"] = heron
-	var elite := El04Profile.entry(Admin)
-	elite["assembly"] = "enemy_cast"
-	result["EL04"] = elite
-	var spores := En08Profile.entry(Admin)
-	spores["assembly"] = "enemy_cast"
-	result["EN08"] = spores
-	var choir := En15Profile.entry(Admin)
-	choir["assembly"] = "enemy_cast"
-	result["EN15"] = choir
-	var raider := En19Profile.entry(Admin)
-	raider["assembly"] = "enemy_cast"
-	result["EN19"] = raider
-	var crossbow := En20Profile.entry(GoblinCrossbow)
-	crossbow["assembly"] = "enemy_cast"
-	# Local clip time at the authored recoil marker.
-	crossbow["bolt_release_time"] = 0.153
-	result["EN20"] = crossbow
+	for kind: String in CAST_ENEMIES:
+		var row: Dictionary = CAST_ENEMIES[kind].duplicate(true)
+		row.merge({"model": ENEMIES + kind + "_Board.glb", "script": EnemyCast, "side": "enemy",
+			"assembly": "enemy_cast", "prefetch": true, "optional": true, "require_root_track": false,
+			"move": kind + "-A", "clips": {"guard": kind + "Idle", "travel": kind + "Walk",
+				"stop": kind + "Stop", "attack": kind + "Attack", "hit": kind + "Hit", "down": kind + "Down"}})
+		result[kind] = row
 	var sev := Mg02.profile_entry(Mg02)
 	sev["optional"] = true
 	result["MG02"] = sev
@@ -138,10 +237,6 @@ static func _build_entries() -> Dictionary:
 	result["MG04"] = Mg04.profile_entry(Mg04)
 	result["DEMON"] = Demon.profile_entry(Demon)
 	result["ADMIN"] = Admin.profile_entry(Admin)
-	var guards := AdminGuards.entries(Admin)
-	for kind in guards:
-		guards[kind]["assembly"] = "admin_guard"
-	result.merge(guards)
 	for kind in TARGETED:
 		var row: Dictionary = TARGETED[kind].duplicate()
 		row.merge({"script": Targeted, "side": "player", "assembly": "targeted",
@@ -153,3 +248,15 @@ static func _build_entries() -> Dictionary:
 			"require_root_track": false, "clips": HERO_CLIPS,
 			"stop_time": 0.16, "attack_entry": 0.08, "attack_contact": 0.28}
 	return result
+
+
+static func _build_general_cast_moves() -> Dictionary:
+	var moves := {"MG03": Mg03.MG03_MOVES, "MG04": Mg04.MG04_MOVES,
+		"DEMON": Demon.DEMON_MOVES, "ADMIN": Admin.ADMIN_MOVES}
+	for kind: String in CAST_ENEMIES:
+		var profile: Dictionary = entries[kind]
+		if profile.has("move_clips"):
+			moves[kind] = profile.move_clips.keys()
+		else:
+			moves[kind] = [profile.move]
+	return moves

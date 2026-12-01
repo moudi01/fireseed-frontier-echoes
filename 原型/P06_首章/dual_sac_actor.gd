@@ -1,4 +1,4 @@
-extends Node3D
+extends "res://base_actor.gd"
 
 const JOINTS := ["canopy", "neck", "sac.L", "sac.R"]
 const POSES := {
@@ -10,19 +10,14 @@ const POSES := {
 	"hurt": [Vector3(-9, 0, 8), Vector3(-6, 0, 0), Vector3(-5, 0, 0), Vector3(-5, 0, 0)],
 }
 
-var model: Node3D
 var skeleton: Skeleton3D
 var bones: Array[int] = []
 var rest: Array[Quaternion] = []
 var reference_frames: Array[Quaternion] = []
-var destination := Vector3.ZERO
-var heading := 0.0
-var fallen := false
 var reduced := false
 var cast_id := ""
 var held_pose := "ready"
 var releasing := false
-var motion: Tween
 var pose: Tween
 
 
@@ -46,13 +41,7 @@ func assemble(scene: PackedScene) -> bool:
 
 
 func snap(point: Vector3, yaw: float, down: bool, still := false) -> void:
-	if motion != null and motion.is_valid():
-		motion.kill()
-	position = point
-	destination = point
-	rotation.y = yaw
-	heading = yaw
-	fallen = down
+	_snap_transform(point, yaw, down)
 	reduced = still
 	releasing = false
 	model.scale.y = 0.30 if down else 0.76
@@ -62,12 +51,8 @@ func snap(point: Vector3, yaw: float, down: bool, still := false) -> void:
 func travel(point: Vector3, yaw: float) -> void:
 	if fallen:
 		return
-	if motion != null and motion.is_valid():
-		motion.kill()
-	motion = create_tween()
-	motion.tween_property(self, "position", point, 0.22)
-	if cast_id.is_empty() and held_pose == "ready":
-		motion.parallel().tween_property(self, "rotation:y", rotation.y + angle_difference(rotation.y, yaw), 0.12)
+	var turn_time := 0.12 if cast_id.is_empty() and held_pose == "ready" else 0.0
+	_tween_travel(point, yaw, 0.22, turn_time)
 
 
 func show_state(action: Dictionary, rooted: bool, yaw: float, restore: bool) -> void:

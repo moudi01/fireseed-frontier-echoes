@@ -1,8 +1,7 @@
-extends Node3D
+extends "res://base_actor.gd"
 
 const MIMIC_SCALE := Vector3(1.26, 1.55, 1.26)
 
-var model: Node3D
 var leaves: Array[Node3D] = []
 var leaf_rest: Array[Basis] = []
 var materials: Array[StandardMaterial3D] = []
@@ -10,10 +9,7 @@ var core_materials: Array[StandardMaterial3D] = []
 var outline_material: StandardMaterial3D
 var colors: Array[Color] = []
 var base_tints: Array[Color] = []
-var destination: Vector3
-var heading := 0.0
 var reduced := false
-var fallen := false
 var winding := false
 var age := 0.0
 var pulse_left := 0.0
@@ -21,7 +17,6 @@ var impact_left := 0.0
 var applied_tone := Color.TRANSPARENT
 var applied_winding := false
 var applied_fallen := false
-var motion: Tween
 
 
 func assemble(scene: PackedScene) -> bool:
@@ -70,13 +65,7 @@ func assemble(scene: PackedScene) -> bool:
 
 
 func snap(point: Vector3, yaw: float, down: bool, still := false) -> void:
-	if motion != null and motion.is_valid():
-		motion.kill()
-	position = point
-	destination = point
-	rotation.y = yaw
-	heading = yaw
-	fallen = down
+	_snap_transform(point, yaw, down)
 	reduced = still
 	pulse_left = 0.0
 	impact_left = 0.0
@@ -87,13 +76,8 @@ func snap(point: Vector3, yaw: float, down: bool, still := false) -> void:
 func travel(point: Vector3, yaw: float) -> void:
 	if fallen:
 		return
-	if motion != null and motion.is_valid():
-		motion.kill()
-	destination = point
-	heading = yaw
-	motion = create_tween()
-	motion.tween_property(self, "position", point, 0.23)
-	motion.parallel().tween_property(self, "rotation:y", rotation.y + angle_difference(rotation.y, yaw), 0.10)
+	_set_destination(point, yaw)
+	_tween_travel(point, yaw, 0.23, 0.10)
 
 
 func set_winding(value: bool) -> void:

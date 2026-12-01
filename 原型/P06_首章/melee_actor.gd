@@ -13,6 +13,10 @@ var _mesh: MeshInstance3D
 var _gap_correctives_active := false
 
 
+func assemble_board(scene: PackedScene, travel_library: AnimationLibrary, _kind: String, profile: Dictionary) -> bool:
+	return assemble_gap(scene, travel_library, profile)
+
+
 func assemble_gap(scene: PackedScene, travel_library: AnimationLibrary, profile: Dictionary) -> bool:
 	if not super.assemble(scene, travel_library, profile, [SET, HOLD, STRIKE, ABORT]):
 		return false

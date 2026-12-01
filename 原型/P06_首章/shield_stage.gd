@@ -24,13 +24,10 @@ const Demon = Profiles.Demon
 const Admin = Profiles.Admin
 const En02 = Profiles.En02
 const GoblinCrossbow = Profiles.GoblinCrossbow
-const GENERAL_CAST_MOVES := {
-	"MG03": Mg03.MG03_MOVES, "MG04": Mg04.MG04_MOVES, "ADMIN": Admin.ADMIN_MOVES,
-	"EN02": [En02.MOVE_ID], "EN05": [Profiles.En05Profile.PROFILE.move], "EN08": [Profiles.En08Profile.PROFILE.move],
-	"EN07": [Profiles.En07Profile.PROFILE.move], "EL04": ["EL04-B", Profiles.El04Profile.PROFILE.move],
-	"EN15": [Profiles.En15Profile.PROFILE.move], "EN16": ["EN16-A"], "EN18": ["EN18-A"],
-	"EN19": [Profiles.En19Profile.PROFILE.move], "EN20": [Profiles.En20Profile.PROFILE.move],
-}
+const EnemyCast = Profiles.EnemyCast
+static var GENERAL_CAST_MOVES: Dictionary = Profiles.GENERAL_CAST_MOVES
+
+
 const MirrorCourtKit = preload("res://mirror_court_kit.gd")
 const SaltCrossingKit = preload("res://salt_crossing_kit.gd")
 const ForgeCrossingKit = preload("res://forge_crossing_kit.gd")
@@ -107,9 +104,13 @@ var _optional_model_available: Dictionary = {}
 var spear_warmed := false
 var skeletons_warmed := false
 var gray_oak_warmed := false
-var mimic_warmed := false
-var echo_warmed := false
-var wasp_warmed := false
+var _warmed_creatures := {}
+var mimic_warmed: bool:
+	get: return _warmed_creatures.has("EN01")
+var echo_warmed: bool:
+	get: return _warmed_creatures.has("EN06")
+var wasp_warmed: bool:
+	get: return _warmed_creatures.has("EN03")
 var scenery: Dictionary = {}
 var _scenery_placements: Dictionary = {}
 var _scenery_projection_dirty := true
@@ -225,13 +226,16 @@ func _prepare_shield(source: PackedScene) -> void:
 func _warmup() -> void:
 	# Compile the compatibility skin/material variant while the sidecar opens.
 	# Rendering a tiny hidden viewport avoids a cold first draw in combat.
-	var pawn := Actor.new()
-	viewport_3d.add_child(pawn)
-	if not pawn.assemble(model, travel_library, Profiles.STANDARD.S01):
-		pawn.queue_free()
-		return
-	pawn.snap(Vector3(0, -0.65, 0), -0.6, false, true)
-	_draw_warmup(pawn, 2.6)
+	var pawn := _warm_sample(viewport_3d, "S01", model, Vector3(0, -0.65, 0), -0.6)
+	if pawn != null:
+		_draw_warmup(pawn, 2.6)
+
+
+func _warm_sample(parent: Node, kind: String, source: PackedScene, point: Vector3, yaw := 0.0) -> Node3D:
+	var pawn := _mount_actor(parent, kind, source)
+	if pawn != null:
+		pawn.snap(point, yaw, false, true)
+	return pawn
 
 
 func _draw_warmup(pawn: Node3D, extent: float) -> void:
@@ -250,64 +254,38 @@ func _finish_warmup() -> void:
 	geometry_ready.emit()
 
 
-func _add_mimic_warmup(parent: Node3D, point: Vector3) -> void:
-	if mimic_warmed:
-		return
-	var scene := _load_scene(Profiles.entries["EN01"].model)
-	if scene == null:
-		return
-	var enemy := Mimic.new()
-	parent.add_child(enemy)
-	if not enemy.assemble(scene):
-		enemy.queue_free()
-		return
-	enemy.snap(point, 0.0, false, true)
-	mimic_warmed = true
-
-
 func prepare_mimic() -> void:
-	if not is_ready or mimic_warmed or not battle_id.is_empty() or DisplayServer.get_name() == "headless":
-		return
-	var holder := Node3D.new()
-	var preview := _actor_preview(96, 2.8)
-	preview.add_child(holder)
-	_add_mimic_warmup(holder, Vector3(0, -0.3, 0))
-	if not mimic_warmed:
-		preview.queue_free()
-		return
-	preview.render_target_update_mode = SubViewport.UPDATE_ONCE
-	RenderingServer.frame_post_draw.connect(func() -> void:
-		audit.mimic_prepared_before_battle = true
-		preview.queue_free()
-	, CONNECT_ONE_SHOT)
+	_preview_creatures({"EN01": Vector3(0, -0.3, 0)}, 2.8)
 
 
 func prepare_creature(kind: String) -> void:
+	var id := "EN03" if kind == "EN03" else "EN06"
+	_preview_creatures({id: Vector3(0, -0.45, 0)}, 2.6)
+
+
+func _preview_creatures(positions: Dictionary, extent: float) -> void:
 	if not is_ready or not battle_id.is_empty() or DisplayServer.get_name() == "headless":
 		return
-	var wasp := kind == "EN03"
-	if (wasp and wasp_warmed) or (not wasp and echo_warmed):
+	if _warmed_creatures.has_all(positions.keys()):
 		return
-	var source := _load_scene(Profiles.entries["EN03" if wasp else "EN06"].model)
-	if source == null:
-		return
-	var preview := _actor_preview(96, 2.6)
-	var pawn: Node3D = Wasp.new() if wasp else Echo.new()
-	preview.add_child(pawn)
-	if not pawn.assemble(source):
-		preview.queue_free()
-		return
-	if wasp:
-		wasp_warmed = true
+	var preview := _actor_preview(96, extent)
+	for kind: String in positions:
+		var source := _load_scene(Profiles.entries[kind].model)
+		if _warm_sample(preview, kind, source, positions[kind]) == null:
+			preview.queue_free()
+			return
+	if positions.has("EN03"):
 		var dart := MeshInstance3D.new()
 		dart.mesh = _sting_mesh()
 		dart.position = Vector3(0.52, 0.23, 0.0)
 		preview.add_child(dart)
-	else:
-		echo_warmed = true
-	pawn.snap(Vector3(0, -0.45, 0), 0.0, false, true)
+	_warmed_creatures.merge(positions)
 	preview.render_target_update_mode = SubViewport.UPDATE_ONCE
-	RenderingServer.frame_post_draw.connect(preview.queue_free, CONNECT_ONE_SHOT)
+	RenderingServer.frame_post_draw.connect(func() -> void:
+		if positions.has("EN01"):
+			audit.mimic_prepared_before_battle = true
+		preview.queue_free()
+	, CONNECT_ONE_SHOT)
 
 
 func prepare_gray_oak() -> void:
@@ -321,7 +299,10 @@ func prepare_gray_oak() -> void:
 		return
 	var warmup := Node3D.new()
 	viewport_3d.add_child(warmup)
-	_add_mimic_warmup(warmup, Vector3.ZERO)
+	if not mimic_warmed:
+		var source := _load_scene(Profiles.entries["EN01"].model)
+		if _warm_sample(warmup, "EN01", source, Vector3.ZERO) != null:
+			_warmed_creatures["EN01"] = Vector3.ZERO
 	var sample := wall.instantiate() as Node3D
 	warmup.add_child(sample)
 	sample.position = Vector3(0.55, 0, -0.35)
@@ -329,20 +310,8 @@ func prepare_gray_oak() -> void:
 
 
 func prepare_skeletons() -> void:
-	if not is_ready or skeletons_warmed or not battle_id.is_empty() or DisplayServer.get_name() == "headless":
-		return
-	var preview := _actor_preview(96, 3.3)
-	for kind: String in Profiles.SKELETON_KINDS:
-		var source := _load_scene(Profiles.entries[kind].model)
-		var pawn := SkeletonEnemy.new()
-		preview.add_child(pawn)
-		if source == null or not pawn.assemble(source, kind):
-			preview.queue_free()
-			return
-		pawn.snap(Vector3(-0.55 if kind == "EN21" else 0.55, -0.42, 0.0), 0.0, false, true)
-	skeletons_warmed = true
-	preview.render_target_update_mode = SubViewport.UPDATE_ONCE
-	RenderingServer.frame_post_draw.connect(preview.queue_free, CONNECT_ONE_SHOT)
+	_preview_creatures({"EN21": Vector3(-0.55, -0.42, 0), "EN22": Vector3(0.55, -0.42, 0)}, 3.3)
+	skeletons_warmed = _warmed_creatures.has_all(Profiles.SKELETON_KINDS)
 
 
 func _scene(asset: String) -> PackedScene:
@@ -498,13 +467,9 @@ func prepare_spear() -> void:
 	spear_warmed = true
 	if DisplayServer.get_name() == "headless":
 		return
-	var pawn := Spear.new()
-	viewport_3d.add_child(pawn)
-	if not pawn.assemble(spear_model):
-		pawn.queue_free()
-		return
-	pawn.snap(Vector3(0, -0.65, 0), -0.6, false, true)
-	_draw_warmup(pawn, 2.6)
+	var pawn := _warm_sample(viewport_3d, "M01", spear_model, Vector3(0, -0.65, 0), -0.6)
+	if pawn != null:
+		_draw_warmup(pawn, 2.6)
 
 
 func _load_spear() -> bool:
@@ -623,14 +588,11 @@ func _actor_preview(edge: int, extent: float) -> SubViewport:
 
 func _prepare_ado_view(resource: PackedScene) -> void:
 	ado_preview = _actor_preview(80, 3.3)
-	var pawn := Ado.new()
-	ado_preview.add_child(pawn)
-	if not pawn.assemble(resource):
+	ado_prepared = _warm_sample(ado_preview, "MG01", resource, Vector3(0, -0.72, 0), -0.6)
+	if ado_prepared == null:
 		ado_preview.queue_free()
 		ado_preview = null
 		return
-	ado_prepared = pawn
-	pawn.snap(Vector3(0, -0.72, 0), -0.6, false, true)
 	ado_preview.add_child(FortressKit.piece("fortress-rubble"))
 	_schedule_ado_preview_draw()
 
@@ -1037,7 +999,7 @@ func _attach_explore_commander() -> void:
 		if source == null:
 			continue
 		var pawn := Hero.new()
-		if not pawn.assemble_hero(source, null, "H07", profile):
+		if not pawn.assemble_board(source, null, "H07", profile):
 			pawn.free()
 			continue
 		viewport_3d.add_child(pawn)
@@ -1299,12 +1261,8 @@ func _update_actor(row: Dictionary, restore: bool, preview := false, relocated :
 				return
 			actor_travels[row.kind] = travel
 		var assembling := Time.get_ticks_usec() if profile_attachment else 0
-		var constructor: Script = profile.script
-		var pawn: Node3D = constructor.new()
-		viewport_3d.add_child(pawn)
-		var assembled := _assemble_actor(pawn, scene, row.kind, profile)
-		if not assembled:
-			pawn.queue_free()
+		var pawn := _mount_actor(viewport_3d, row.kind, scene)
+		if pawn == null:
 			push_error("P06 animation import is incomplete: " + str(row.kind))
 			return
 		if assembly in ["melee", "bow", "hero"] and not actor_travels.has(row.kind):
@@ -1335,85 +1293,101 @@ func _update_actor(row: Dictionary, restore: bool, preview := false, relocated :
 		actor_attachment_timings.append(attachment_timing)
 
 
-func _assemble_actor(pawn: Node3D, scene: PackedScene, kind: String, profile: Dictionary) -> bool:
-	var travel: AnimationLibrary = actor_travels.get(kind)
-	match profile.get("assembly", "standard"):
-		"shield":
-			return pawn.assemble(scene, travel_library, profile)
-		"melee":
-			return pawn.assemble_gap(scene, travel, profile)
-		"bow":
-			return pawn.assemble_bow(scene, travel, profile)
-		"crossbow":
-			return pawn.assemble_crossbow(scene, travel, profile)
-		"targeted":
-			return pawn.assemble_targeted(scene, travel, profile)
-		"hero":
-			return pawn.assemble_hero(scene, travel, kind, profile)
-		"mg03":
-			return pawn.assemble_mg03(scene, travel, profile)
-		"mg04":
-			return pawn.assemble_mg04(scene, travel, profile)
-		"demon":
-			return pawn.assemble_demon(scene, travel, profile)
-		"admin":
-			return pawn.assemble_admin(scene, travel, profile)
-		"admin_guard", "enemy_cast":
-			return pawn.assemble_guard(scene, travel, profile)
-		"charge":
-			return pawn.assemble_charge(scene, travel, profile)
-		"enemy_spear":
-			return pawn.assemble(scene, true)
-		"skeleton":
-			return pawn.assemble(scene, kind)
-	return pawn.assemble(scene)
+func _mount_actor(parent: Node, kind: String, scene: PackedScene) -> Node3D:
+	if scene == null:
+		return null
+	var profile: Dictionary = Profiles.entries[kind]
+	var constructor: Script = profile.script
+	var pawn: Node3D = constructor.new()
+	parent.add_child(pawn)
+	var library: AnimationLibrary = travel_library if kind == "S01" else actor_travels.get(kind)
+	if pawn.assemble_board(scene, library, kind, profile):
+		return pawn
+	pawn.queue_free()
+	return null
+
+
+# The stage owns board coordinates, effects and auditing. Actor subclasses inherit
+# their family's presentation callbacks unless they specialize one operation.
+var _families := {
+	Actor: {"strike": _strike},
+	Melee: {"pending": "melee_pending", "pose": _prepare_gap, "skill": _gap_skill},
+	Bow: {"pending": "bow_pending", "pose": _prepare_bow, "skill": _bow_skill, "strike": _shoot_bow},
+	Targeted: {"pose": _restore_targeted, "skill": _targeted_skill, "strike": _shoot_targeted},
+	Hero: {"pending": "hero_pending", "pose": _prepare_hero_skill, "skill": _hero_skill, "strike": _strike_hero},
+	Spear: {"pending": "spear_pending", "pose": _restore_spear},
+	Mimic: {"pose": _sync_winding.bind("mimic_pending", "mimic_windups"), "creature_attack": _pulse_mimic},
+	Echo: {"pose": _sync_winding.bind("echo_pending", "echo_windups"), "creature_attack": _pulse_echo},
+	Wasp: {"pose": _sync_winding.bind("sting_pending", "sting_windups"), "creature_attack": _fire_sting},
+	RingGuard: {"pose": _sync_guard, "creature_attack": _strike_guard},
+	SkeletonEnemy: {"pose": _sync_skeleton, "creature_attack": _strike_skeleton},
+	DualSac: {"pose": _sync_dual_sac, "creature_attack": _release_root},
+	Ado: {"pose": _sync_ado, "creature_attack": _strike_ado},
+	EnemyCast: {"pending": "boss_pending", "pose": _prepare_general_cast, "strike": _strike_caster},
+	En02: {"pending": "boss_pending", "pose": _prepare_general_cast, "strike": _strike_charger},
+}
+var _resolved_families := {}
+
+
+func _family(pawn: Node3D) -> Dictionary:
+	var script: Script = pawn.get_script()
+	if not _resolved_families.has(script):
+		var callbacks := {}
+		var ancestor := script
+		while ancestor != null:
+			callbacks.merge(_families.get(ancestor, {}))
+			ancestor = ancestor.get_base_script()
+		_resolved_families[script] = callbacks
+	return _resolved_families[script]
 
 
 func _sync_pose(pawn: Node3D, row: Dictionary, restore: bool) -> void:
-	if restore and pawn is Melee and row.get("melee_pending") is Dictionary:
-		_prepare_gap(pawn, row, true)
-	if restore and pawn is Bow and row.get("bow_pending") is Dictionary:
-		_prepare_bow(pawn, row, true)
-	if restore and pawn is Targeted and row.get(pawn.pending_field) is Dictionary:
+	var family := _family(pawn)
+	if not family.has("pose"):
+		return
+	if family.has("pending") and (not restore or not row.get(family.pending) is Dictionary):
+		return
+	family.pose.call(pawn, row, restore)
+
+
+func _restore_targeted(pawn: Node3D, row: Dictionary, restore: bool) -> void:
+	if restore and row.get(pawn.pending_field) is Dictionary:
 		_prepare_targeted(pawn, row[pawn.pending_field], true)
-	if restore and pawn is Hero and row.get("hero_pending") is Dictionary:
-		_prepare_hero_skill(pawn, row, true)
-	if restore and pawn is Spear and row.get("spear_pending") is Dictionary:
-		var pending: Dictionary = row.spear_pending
-		_lock_spear(pawn, row, str(pending.id), pending.get("cells", []), pending.get("origin"), true)
-	if pawn is Echo:
-		var winding := row.has("echo_pending") and float(row.hp) > 0
-		if winding and not pawn.winding and not restore:
-			audit.echo_windups += 1
-		pawn.set_winding(winding)
-	elif pawn is Wasp:
-		var winding := row.has("sting_pending") and float(row.hp) > 0
-		if winding and not pawn.winding and not restore:
-			audit.sting_windups += 1
-		pawn.set_winding(winding)
-	elif pawn is RingGuard:
-		pawn.observe_protection(row.get("guard_active", false), restore, reduced)
-	elif pawn is SkeletonEnemy:
-		if pawn.archer:
-			var draw: Dictionary = row.get("bone_pending", {})
-			if not draw.is_empty() and (restore or pawn.cast_id == draw.id):
-				_draw_bone_bow(pawn, row, draw, restore)
-		else:
-			pawn.observe_guard(row.get("guard_active", false), restore, reduced)
-	elif pawn is Mimic:
-		var winding := row.has("mimic_pending") and float(row.hp) > 0
-		if winding and not pawn.winding and not restore:
-			audit.mimic_windups += 1
-		pawn.set_winding(winding)
-	elif pawn is DualSac:
-		var locked: Dictionary = row.get("dual_sac_pending", {})
-		pawn.show_state(locked, row.get("dual_sac_rooted", false), _intent_facing(locked.get("facing"), int(row.facing)), restore)
-	elif pawn is Ado:
-		var action: Dictionary = row.get("boss_pending", {})
-		var yaw := _intent_facing(action.get("facing"), int(row.facing))
-		pawn.show_state(action, yaw, row.get("memory_pose", false), restore)
-	elif _uses_general_casts(pawn) and restore and row.get("boss_pending") is Dictionary:
-		_prepare_general_cast(pawn, row, true)
+
+
+func _restore_spear(pawn: Node3D, row: Dictionary, restore: bool) -> void:
+	var pending: Dictionary = row.spear_pending
+	_lock_spear(pawn, row, str(pending.id), pending.get("cells", []), pending.get("origin"), restore)
+
+
+func _sync_winding(pawn: Node3D, row: Dictionary, restore: bool, field: String, counter: String) -> void:
+	var winding := row.has(field) and float(row.hp) > 0
+	if winding and not pawn.winding and not restore:
+		audit[counter] += 1
+	pawn.set_winding(winding)
+
+
+func _sync_guard(pawn: Node3D, row: Dictionary, restore: bool) -> void:
+	pawn.observe_protection(row.get("guard_active", false), restore, reduced)
+
+
+func _sync_skeleton(pawn: Node3D, row: Dictionary, restore: bool) -> void:
+	if pawn.archer:
+		var draw: Dictionary = row.get("bone_pending", {})
+		if not draw.is_empty() and (restore or pawn.cast_id == draw.id):
+			_draw_bone_bow(pawn, row, draw, restore)
+	else:
+		pawn.observe_guard(row.get("guard_active", false), restore, reduced)
+
+
+func _sync_dual_sac(pawn: Node3D, row: Dictionary, restore: bool) -> void:
+	var locked: Dictionary = row.get("dual_sac_pending", {})
+	pawn.show_state(locked, row.get("dual_sac_rooted", false), _intent_facing(locked.get("facing"), int(row.facing)), restore)
+
+
+func _sync_ado(pawn: Node3D, row: Dictionary, restore: bool) -> void:
+	var action: Dictionary = row.get("boss_pending", {})
+	pawn.show_state(action, _intent_facing(action.get("facing"), int(row.facing)), row.get("memory_pose", false), restore)
 
 
 func _prepare_gap(pawn: Node3D, row: Dictionary, restore: bool) -> void:
@@ -1436,7 +1410,7 @@ func _prepare_bow(pawn: Node3D, row: Dictionary, restore: bool) -> void:
 
 
 func _uses_general_casts(pawn: Variant) -> bool:
-	return pawn is Mg03 or pawn is Mg04 or pawn is Demon or pawn is Admin or pawn is En02
+	return pawn is EnemyCast or pawn is En02
 
 
 func _prepare_general_cast(pawn: Node3D, row: Dictionary, restore: bool) -> void:
@@ -1505,65 +1479,83 @@ func _apply_relocations(relocated: Dictionary, moved: Dictionary, downs: Diction
 			mover.travel(mover.destination, mover.heading)
 
 
-func _animate(events: Array[Dictionary], by_id: Dictionary, finished: bool, relocated := {}) -> void:
+class BattleBeat:
+	var rows: Dictionary
 	var downs := {}
 	var contacts := {}
-	var reactions := {}
-	var melee_impacts := {}
-	var bow_impacts := {}
+	var hits := {}
+	var misses := {}
 	var aid_impacts := {}
 	var mist_impacts := {}
 	var mist_contacts := {}
-	var sting_misses := {}
-	var bone_hits := {}
-	var bone_misses := {}
-	var bolt_contacts := {}
+	var bolt_hits := {}
 	var charges := {}
-	var pushed := {}
 	var side_steps := {}
+	var pushed := {}
+
+
+func _index_beat(events: Array[Dictionary], rows: Dictionary) -> BattleBeat:
+	var beat := BattleBeat.new()
+	beat.rows = rows
 	for event in events:
-		var kind: String = by_id.get(event.get("actor", ""), {}).get("kind", "")
+		var kind: String = rows.get(event.get("actor", ""), {}).get("kind", "")
 		var profile: Dictionary = Profiles.TARGETED.get(kind, {})
-		var effect: String = profile.get("effect", "")
-		if event.type == "down":
-			downs[event.actor] = event
-		elif event.type == "charge_move" and kind == "EN02":
-			charges[event.action_id] = event
-		elif event.type == "push" and event.get("move") == "EN07-A":
-			pushed[event.target] = true
-		elif event.type == "side_step" and event.get("move") == "EL04-B":
-			side_steps[event.action_id] = event
-		elif event.type == "hit" and event.get("action") == "EN20-A":
-			bolt_contacts[_attack_key(event)] = true
-		elif event.type == "hit" and by_id.get(event.actor, {}).get("kind") == "S02":
-			melee_impacts[_attack_key(event)] = event.target
-		elif event.type == "hit" and kind in ["S03", "M03", "MG02"]:
-			var key := _attack_key(event)
-			if not bow_impacts.has(key):
-				bow_impacts[key] = []
-			bow_impacts[key].append(event.target)
-		elif effect == "aid" and (event.type == "hit" \
-				or (event.type in ["heal", "skill_miss"] and event.get("move") == profile.move)):
-			aid_impacts[_attack_key(event)] = event
-		elif effect == "mist" and event.type == "hit" and event.get("action") == profile.move:
-			mist_impacts[_attack_key(event)] = event.target
-		elif event.type == "skill_miss" and event.get("move") == "EN03-A":
-			sting_misses[event.action_id] = true
-		elif event.type == "skill_miss" and event.get("move") == "EN22-A":
-			bone_misses[event.action_id] = true
-		elif event.type == "hit" and by_id.get(event.actor, {}).get("kind") == "EN22":
-			var key := _attack_key(event)
-			if not bone_hits.has(key):
-				bone_hits[key] = []
-			bone_hits[key].append(event.target)
+		var move_id := str(event.get("move", ""))
+		match event.type:
+			"down":
+				beat.downs[event.actor] = event
+			"charge_move":
+				if kind == "EN02":
+					beat.charges[event.action_id] = event
+			"push":
+				if move_id == "EN07-A":
+					beat.pushed[event.target] = true
+			"side_step":
+				if move_id == "EL04-B":
+					beat.side_steps[event.action_id] = event
+			"hit":
+				var key := _attack_key(event)
+				if not beat.hits.has(key):
+					beat.hits[key] = []
+				beat.hits[key].append(event.target)
+				if event.get("action") == "EN20-A":
+					beat.bolt_hits[key] = true
+				if profile.get("effect") == "aid":
+					beat.aid_impacts[key] = event
+				elif profile.get("effect") == "mist" and event.get("action") == profile.move:
+					beat.mist_impacts[key] = event.target
+			"skill_miss", "heal":
+				var key := _attack_key(event)
+				if event.type == "skill_miss":
+					beat.misses[key] = move_id
+				if profile.get("effect") == "aid" and move_id == profile.move:
+					beat.aid_impacts[key] = event
+	return beat
+
+
+func _animate(events: Array[Dictionary], by_id: Dictionary, finished: bool, relocated := {}) -> void:
+	var beat := _index_beat(events, by_id)
+	_move_actors(events, beat, relocated)
+	_play_creature_attacks(events, beat)
+	_play_creature_cues(events, beat)
+	for event in events:
+		_play_weapon_event(event, beat)
+	var spear_marks := _spear_events(events, by_id, beat.downs, beat.contacts, finished)
+	var guards := _play_guard_events(events, beat)
+	var reactions := _mark_hits(events, beat, spear_marks, guards)
+	_mark_cast_delays(events, beat)
+	_play_reactions(beat, reactions)
+
+
+func _move_actors(events: Array[Dictionary], beat: BattleBeat, relocated: Dictionary) -> void:
 	var moved := {}
-	for charge in charges.values():
+	for charge in beat.charges.values():
 		moved[charge.actor] = true
-	for step in side_steps.values():
-		if actors.get(step.actor, {}).get("node") is Admin:
+	for step in beat.side_steps.values():
+		if actors.get(step.actor, {}).get("node") is EnemyCast:
 			moved[step.actor] = true
 	for event in events:
-		if event.type == "move" and actors.has(event.actor) and not downs.has(event.actor) and not pushed.has(event.actor):
+		if event.type == "move" and actors.has(event.actor) and not beat.downs.has(event.actor) and not beat.pushed.has(event.actor):
 			moved[event.actor] = true
 			var mover = actors[event.actor].node
 			if reduced:
@@ -1571,179 +1563,273 @@ func _animate(events: Array[Dictionary], by_id: Dictionary, finished: bool, relo
 			else:
 				mover.travel(_world(_at(event.position)), mover.heading)
 	if not relocated.is_empty():
-		_apply_relocations(relocated, moved, downs)
+		_apply_relocations(relocated, moved, beat.downs)
+
+
+func _play_creature_attacks(events: Array[Dictionary], beat: BattleBeat) -> void:
 	for event in events:
-		if event.type in ["basic_start", "release"] and actors.has(event.actor):
-			var source = actors[event.actor].node
-			if source is Echo and not downs.has(event.actor):
-				if event.type == "release" and event.get("move") == "EN06-A":
-					source.release_echo()
-					audit.echo_releases[event.action_id] = {"actor": event.actor, "cells": event.get("cells", [])}
-				elif event.type == "basic_start":
-					source.pulse()
-			elif source is Wasp and not downs.has(event.actor):
-				if event.type == "release" and event.get("move") == "EN03-A":
-					contacts[_attack_key(event)] = _sting_shot(source, event, sting_misses.has(event.action_id))
-				elif event.type == "basic_start":
-					source.pulse()
-			elif source is Mimic and not downs.has(event.actor):
-				source.pulse()
-				if event.type == "release":
-					audit.mimic_releases += 1
-			elif source is DualSac and event.type == "release" and event.get("move") == "EL02-A" and not downs.has(event.actor):
-				source.release_root(_intent_facing(event.get("facing"), int(by_id[event.actor].facing)))
-			elif source is RingGuard and event.type == "basic_start" and not downs.has(event.actor):
-				source.strike()
-			elif source is SkeletonEnemy and not downs.has(event.actor):
-				if source.archer and (event.type == "basic_start" or event.get("move") == "EN22-A"):
-					var key := _attack_key(event)
-					contacts[key] = _bone_arrow_shot(source, event, by_id, bone_hits.get(key, []), bone_misses.has(event.action_id))
-				elif not source.archer and event.type == "basic_start":
-					source.swing()
-			elif source is Ado and not downs.has(event.actor):
-				var row: Dictionary = by_id[event.actor]
-				source.attack(str(event.get("move", "")), _intent_facing(event.get("facing"), int(row.facing)))
+		if event.type not in ["basic_start", "release"] or beat.downs.has(event.actor):
+			continue
+		var pawn: Node3D = actors.get(event.actor, {}).get("node")
+		if pawn == null:
+			continue
+		var family := _family(pawn)
+		if family.has("creature_attack"):
+			family.creature_attack.call(pawn, event, beat)
+
+
+func _pulse_echo(pawn: Node3D, event: Dictionary, _beat: BattleBeat) -> void:
+	if event.type == "basic_start":
+		pawn.pulse()
+	elif event.get("move") == "EN06-A":
+		pawn.release_echo()
+		audit.echo_releases[event.action_id] = {"actor": event.actor, "cells": event.get("cells", [])}
+
+
+func _fire_sting(pawn: Node3D, event: Dictionary, beat: BattleBeat) -> void:
+	if event.type == "basic_start":
+		pawn.pulse()
+	elif event.get("move") == "EN03-A":
+		var key := _attack_key(event)
+		beat.contacts[key] = _sting_shot(pawn, event, beat.misses.get(key) == "EN03-A")
+
+
+func _pulse_mimic(pawn: Node3D, event: Dictionary, _beat: BattleBeat) -> void:
+	pawn.pulse()
+	if event.type == "release":
+		audit.mimic_releases += 1
+
+
+func _release_root(pawn: Node3D, event: Dictionary, beat: BattleBeat) -> void:
+	if event.type == "release" and event.get("move") == "EL02-A":
+		pawn.release_root(_intent_facing(event.get("facing"), int(beat.rows[event.actor].facing)))
+
+
+func _strike_guard(pawn: Node3D, event: Dictionary, _beat: BattleBeat) -> void:
+	if event.type == "basic_start":
+		pawn.strike()
+
+
+func _strike_skeleton(pawn: Node3D, event: Dictionary, beat: BattleBeat) -> void:
+	if pawn.archer and (event.type == "basic_start" or event.get("move") == "EN22-A"):
+		var key := _attack_key(event)
+		beat.contacts[key] = _bone_arrow_shot(pawn, event, beat.rows, beat.hits.get(key, []), beat.misses.get(key) == "EN22-A")
+	elif not pawn.archer and event.type == "basic_start":
+		pawn.swing()
+
+
+func _strike_ado(pawn: Node3D, event: Dictionary, beat: BattleBeat) -> void:
+	pawn.attack(str(event.get("move", "")), _intent_facing(event.get("facing"), int(beat.rows[event.actor].facing)))
+
+
+func _play_creature_cues(events: Array[Dictionary], beat: BattleBeat) -> void:
 	for event in events:
 		var id: String = event.get("actor", "")
-		if by_id.get(id, {}).get("kind") == "MG01":
-			_ado_effect(event, by_id[id])
-		elif not downs.has(id):
+		if beat.rows.get(id, {}).get("kind") == "MG01":
+			_ado_effect(event, beat.rows[id])
+		elif not beat.downs.has(id):
 			var skeleton_enemy = actors.get(id, {}).get("node")
 			if skeleton_enemy is SkeletonEnemy and event.type == "private_shield":
 				skeleton_enemy.raise_blade()
 			elif skeleton_enemy is SkeletonEnemy and event.type == "windup" and event.get("move") == "EN22-A":
-				var row: Dictionary = by_id[id]
+				var row: Dictionary = beat.rows[id]
 				var draw: Dictionary = row.get("bone_pending", {})
 				if draw.get("id") == event.action_id:
 					_draw_bone_bow(skeleton_enemy, row, draw, false)
-	for event in events:
-		var skill: bool = event.get("move") == "S02-A"
-		var piercing: bool = event.get("move") in ["S03-A", "M03-A"]
-		var source_row: Dictionary = by_id.get(event.get("actor", ""), {})
-		var profile: Dictionary = Profiles.TARGETED.get(source_row.get("kind", ""), {})
-		var targeted_skill: bool = not profile.is_empty() and event.get("move") == profile.move
-		var actor_node: Variant = actors.get(event.get("actor", ""), {}).get("node")
-		var event_move := str(event.get("move", ""))
-		var sev_skill: bool = actor_node is Mg02 and event_move in Mg02.MG02_MOVES
-		var source_kind: String = source_row.get("kind", "")
-		var general_skill: bool = event_move in GENERAL_CAST_MOVES.get(source_kind, []) \
-			or (source_kind == "DEMON" and Demon.supports_move(event_move))
-		if event.type in ["hero_interrupt", "hero_stun_cancel"]:
-			var cancelled_id: String = event.target if event.type == "hero_interrupt" else event.actor
-			var cancelled = actors.get(cancelled_id, {}).get("node")
-			if cancelled is Mg02 and cancelled.bow_cast == event.get("cast_id", ""):
-				_cancel_bow(cancelled)
-			elif _uses_general_casts(cancelled) and not cancelled.active_cast.is_empty() \
-					and cancelled.active_cast == event.get("cast_id", ""):
-				cancelled.apply_boss_event("cancel", cancelled.active_move, cancelled.active_cast, cancelled.heading, reduced)
-		if (sev_skill or general_skill) and event.type == "boss_private_shield" and not downs.has(event.actor):
-			_mark(event.actor, source_row.pos, "护盾 +%d" % int(event.amount), true)
-		# mimic_start describes the same cast as windup. Only windup starts its pose.
-		if general_skill and event.type == "windup" and _uses_general_casts(actor_node) \
-				and source_row.get("boss_pending", {}).get("id") == event.action_id:
-			_prepare_general_cast(actor_node, source_row, false)
-		if general_skill and event.type == "skill_miss" and event_move not in ["EN05-A", "EN19-A", "EN20-A"]:
-			_mark(event.actor, source_row.pos, "放空", false)
-		var hero_skill: bool = actor_node is Hero and (event_move.begins_with("H") or event_move.begins_with("CMD-"))
-		if hero_skill:
-			if event.type == "windup" and by_id[event.actor].get("hero_pending", {}).get("id") == event.action_id:
-				_prepare_hero_skill(actor_node, by_id[event.actor], false)
-			elif event.type == "skill_miss":
-				_mark(event.actor, by_id[event.actor].pos, "放空", false)
-		if skill and actors.has(event.actor):
-			if event.type == "windup" and by_id[event.actor].get("melee_pending", {}).get("id") == event.action_id:
-				_prepare_gap(actors[event.actor].node, by_id[event.actor], false)
-			elif event.type == "release":
-				audit.melee_skill_releases += 1
-			elif event.type == "skill_miss":
-				audit.melee_skill_misses += 1
-				_mark(event.actor, by_id[event.actor].pos, "放空", false)
-		if (piercing or sev_skill) and event.type == "windup" and actors.has(event.actor) \
-				and by_id[event.actor].get("bow_pending", {}).get("id") == event.action_id:
-			_prepare_bow(actors[event.actor].node, by_id[event.actor], false)
-		if event.type == "skill_miss" and event.get("move") == "M03-A" and actors.has(event.actor):
-			_mark(event.actor, by_id[event.actor].pos, "放空", false)
-		if targeted_skill and actor_node is Targeted:
-			var pending: Dictionary = source_row.get(actor_node.pending_field, {})
-			if event.type == "windup" and pending.get("id") == event.action_id:
-				_prepare_targeted(actor_node, pending, false)
-			elif actor_node.effect == "mist" and event.type == "skill_miss":
-				_mark(event.actor, source_row.pos, "放空", false)
-		var skill_release: bool = event.type == "release" and (skill or piercing or targeted_skill or hero_skill or sev_skill or general_skill)
-		var attack: bool = event.type == "basic_start" or skill_release
-		if attack and actors.has(event.actor) and actors[event.actor].node is Actor:
-			var attacker = actors[event.actor].node
-			var key := _attack_key(event)
-			if attacker is Bow:
-				if sev_skill and event_move != "MG02-A":
-					var locked: Array = event.get("cells", [])
-					var bearing: float = _intent_facing(event.get("facing"), int(source_row.facing)) if locked.is_empty() \
-						else attacker.aim_bearing(_world(_at(locked[-1])), true)
-					contacts[key] = attacker.apply_boss_event("release", event.action_id, bearing, reduced)
-				else:
-					contacts[key] = _bow_shot(attacker, event, by_id, bow_impacts.get(key, []), piercing or sev_skill)
-				continue
-			if attacker is Targeted and attacker.effect == "aid":
-				contacts[key] = _aid_shot(attacker, event, by_id, aid_impacts.get(key, {}), targeted_skill)
-				continue
-			if attacker is Targeted and attacker.effect == "mist" and targeted_skill:
-				var hit: String = mist_impacts.get(key, "")
-				contacts[key] = _mist_shot(attacker, event, by_id, hit)
-				mist_contacts[str(event.actor) + "/" + hit] = contacts[key]
-				continue
-			if downs.has(event.actor):
-				continue
-			if attacker is Hero and hero_skill and event.type == "release":
-				var hmove := str(event.get("move", ""))
-				var htarget: Dictionary = by_id.get(event.get("target"), {})
-				var hcells: Array = event.get("cells", [])
-				var hvec := Vector3.ZERO
-				if not htarget.is_empty():
-					hvec = _world(_at(htarget.pos)) - attacker.destination
-				elif not hcells.is_empty():
-					hvec = _world(_at(hcells[0])) - attacker.destination
-				var hyaw: float = _intent_facing(event.get("facing"), int(by_id[event.actor].facing)) if hvec.length_squared() < 0.0001 else _yaw(hvec)
-				contacts[key] = attacker.release_skill(str(event.get("action_id", "")), hmove, hyaw, _emit_attack_contact, reduced)
-				audit.hero_skills[str(event.get("action_id", key))] = {"actor": event.actor, "kind": attacker.hero_kind, "move": hmove}
-				continue
-			var target: Dictionary = by_id.get(melee_impacts.get(key, event.get("target")), {})
-			var direction: Vector3 = Vector3.ZERO if target.is_empty() else _world(_at(target.pos)) - attacker.destination
-			var yaw: float = attacker.heading if direction.length_squared() < 0.0001 else _yaw(direction)
-			var contact := _emit_attack_contact if not attacker is Melee or melee_impacts.has(key) else Callable()
-			if attacker is En02:
-				if general_skill:
-					var movement: Dictionary = charges.get(event.action_id, {})
-					var landing: Vector3 = attacker.position if movement.is_empty() else _world(_at(movement.position))
-					var charge_yaw := _intent_facing(event.get("facing"), int(source_row.facing))
-					contacts[key] = attacker.release_charge(charge_yaw, landing, reduced)
-				elif not reduced and attacker.active_cast.is_empty() and not attacker.shell_seam:
-					contacts[key] = attacker.attack(yaw, contact)
-			elif _uses_general_casts(attacker):
-				if general_skill:
-					var facing := _intent_facing(event.get("facing"), int(source_row.facing))
-					yaw = _general_cast_yaw(attacker, event_move, event.get("cells", []), facing)
-				var cast_id := str(event.get("action_id", ""))
-				if event_move == "EL04-B" and attacker is Admin:
-					if side_steps.has(cast_id):
-						var landing := _world(_at(side_steps[cast_id].position))
-						var sideways: Vector3 = landing - attacker.position
-						var step_yaw := yaw if sideways.length_squared() < 0.0001 else _yaw(sideways)
-						contacts[key] = attacker.release_side_step(event_move, cast_id, step_yaw, landing, reduced)
-					else:
-						attacker.apply_boss_event("cancel", event_move, cast_id, yaw, reduced)
-				else:
-					contacts[key] = attacker.apply_boss_event("release" if general_skill else "attack",
-						event_move, cast_id, yaw, reduced)
-				if attacker is GoblinCrossbow and bolt_contacts.has(key):
-					contacts[key] = _goblin_bolt(attacker, event, contacts[key])
-			elif skill:
-				contacts[key] = attacker.release_gap(event.action_id, yaw, contact, reduced)
-			elif not reduced:
-				contacts[key] = attacker.attack(yaw, contact)
-	var spear_marks := _spear_events(events, by_id, downs, contacts, finished)
+
+
+func _play_weapon_event(event: Dictionary, beat: BattleBeat) -> void:
+	if event.type in ["hero_interrupt", "hero_stun_cancel"]:
+		_interrupt_cast(event)
+	var id: String = event.get("actor", "")
+	var row: Dictionary = beat.rows.get(id, {})
+	var pawn: Node3D = actors.get(id, {}).get("node")
+	var move_id := str(event.get("move", ""))
+	var kind: String = row.get("kind", "")
+	var general: bool = move_id in GENERAL_CAST_MOVES.get(kind, []) or (kind == "DEMON" and Demon.supports_move(move_id))
+	var sev: bool = pawn is Mg02 and move_id in Mg02.MG02_MOVES
+	if (general or sev) and event.type == "boss_private_shield" and not beat.downs.has(id):
+		_mark(id, row.pos, "护盾 +%d" % int(event.amount), true)
+	if general:
+		if event.type == "windup" and _uses_general_casts(pawn) and row.get("boss_pending", {}).get("id") == event.action_id:
+			_prepare_general_cast(pawn, row, false)
+		elif event.type == "skill_miss" and move_id not in ["EN05-A", "EN19-A", "EN20-A"]:
+			_mark(id, row.pos, "放空", false)
+	if pawn == null:
+		return
+	var family := _family(pawn)
+	var skill := general
+	if family.has("skill"):
+		skill = family.skill.call(pawn, event, row)
+	if family.has("strike") and (event.type == "basic_start" or (event.type == "release" and skill)):
+		family.strike.call(pawn, event, beat, skill)
+
+
+func _interrupt_cast(event: Dictionary) -> void:
+	var id: String = event.target if event.type == "hero_interrupt" else event.actor
+	var pawn: Node3D = actors.get(id, {}).get("node")
+	var cast_id: String = event.get("cast_id", "")
+	if pawn is Mg02 and pawn.bow_cast == cast_id:
+		_cancel_bow(pawn)
+	elif _uses_general_casts(pawn) and not cast_id.is_empty() and pawn.active_cast == cast_id:
+		pawn.apply_boss_event("cancel", pawn.active_move, cast_id, pawn.heading, reduced)
+
+
+func _gap_skill(pawn: Node3D, event: Dictionary, row: Dictionary) -> bool:
+	if event.get("move") != "S02-A":
+		return false
+	match event.type:
+		"windup":
+			if row.get("melee_pending", {}).get("id") == event.action_id:
+				_prepare_gap(pawn, row, false)
+		"release":
+			audit.melee_skill_releases += 1
+		"skill_miss":
+			audit.melee_skill_misses += 1
+			_mark(event.actor, row.pos, "放空", false)
+	return true
+
+
+func _bow_skill(pawn: Node3D, event: Dictionary, row: Dictionary) -> bool:
+	var move_id := str(event.get("move", ""))
+	if move_id not in ["S03-A", "M03-A"] and not (pawn is Mg02 and move_id in Mg02.MG02_MOVES):
+		return false
+	if event.type == "windup" and row.get("bow_pending", {}).get("id") == event.action_id:
+		_prepare_bow(pawn, row, false)
+	elif event.type == "skill_miss" and move_id == "M03-A":
+		_mark(event.actor, row.pos, "放空", false)
+	return true
+
+
+func _targeted_skill(pawn: Node3D, event: Dictionary, row: Dictionary) -> bool:
+	if event.get("move") != Profiles.TARGETED[row.kind].move:
+		return false
+	var pending: Dictionary = row.get(pawn.pending_field, {})
+	if event.type == "windup" and pending.get("id") == event.action_id:
+		_prepare_targeted(pawn, pending, false)
+	elif event.type == "skill_miss" and pawn.effect == "mist":
+		_mark(event.actor, row.pos, "放空", false)
+	return true
+
+
+func _hero_skill(pawn: Node3D, event: Dictionary, row: Dictionary) -> bool:
+	var move_id := str(event.get("move", ""))
+	if not (move_id.begins_with("H") or move_id.begins_with("CMD-")):
+		return false
+	if event.type == "windup" and row.get("hero_pending", {}).get("id") == event.action_id:
+		_prepare_hero_skill(pawn, row, false)
+	elif event.type == "skill_miss":
+		_mark(event.actor, row.pos, "放空", false)
+	return true
+
+
+func _shoot_bow(pawn: Node3D, event: Dictionary, beat: BattleBeat, skill: bool) -> void:
+	var key := _attack_key(event)
+	if pawn is Mg02 and skill and event.get("move") != "MG02-A":
+		var locked: Array = event.get("cells", [])
+		var row: Dictionary = beat.rows[event.actor]
+		var bearing: float = _intent_facing(event.get("facing"), int(row.facing)) if locked.is_empty() \
+			else pawn.aim_bearing(_world(_at(locked[-1])), true)
+		beat.contacts[key] = pawn.apply_boss_event("release", event.action_id, bearing, reduced)
+	else:
+		beat.contacts[key] = _bow_shot(pawn, event, beat.rows, beat.hits.get(key, []), skill)
+
+
+func _shoot_targeted(pawn: Node3D, event: Dictionary, beat: BattleBeat, skill: bool) -> void:
+	var key := _attack_key(event)
+	if pawn.effect == "aid":
+		beat.contacts[key] = _aid_shot(pawn, event, beat.rows, beat.aid_impacts.get(key, {}), skill)
+	elif skill and pawn.effect == "mist":
+		var hit: String = beat.mist_impacts.get(key, "")
+		beat.contacts[key] = _mist_shot(pawn, event, beat.rows, hit)
+		beat.mist_contacts[str(event.actor) + "/" + hit] = beat.contacts[key]
+	else:
+		_strike(pawn, event, beat, false)
+
+
+func _strike_hero(pawn: Node3D, event: Dictionary, beat: BattleBeat, skill: bool) -> void:
+	if not skill or event.type != "release":
+		_strike(pawn, event, beat, false)
+		return
+	if beat.downs.has(event.actor):
+		return
+	var target: Dictionary = beat.rows.get(event.get("target"), {})
+	var locked: Array = event.get("cells", [])
+	var grid: Array = target.get("pos", [])
+	if grid.is_empty() and not locked.is_empty():
+		grid = locked[0]
+	var fallback := _intent_facing(event.get("facing"), int(beat.rows[event.actor].facing))
+	var yaw := _aim_cell(pawn, grid, fallback)
+	var key := _attack_key(event)
+	var move_id: String = event.move
+	beat.contacts[key] = pawn.release_skill(str(event.get("action_id", "")), move_id, yaw, _emit_attack_contact, reduced)
+	audit.hero_skills[str(event.get("action_id", key))] = {"actor": event.actor, "kind": pawn.hero_kind, "move": move_id}
+
+
+func _aim_cell(pawn: Node3D, grid: Array, fallback: float) -> float:
+	var direction: Vector3 = Vector3.ZERO if grid.is_empty() else _world(_at(grid)) - pawn.destination
+	return fallback if direction.length_squared() < 0.0001 else _yaw(direction)
+
+
+func _attack_yaw(pawn: Node3D, event: Dictionary, beat: BattleBeat) -> float:
+	var targets: Array = beat.hits.get(_attack_key(event), [])
+	var target_id: Variant = targets.back() if pawn is Melee and not targets.is_empty() else event.get("target")
+	var target: Dictionary = beat.rows.get(target_id, {})
+	return _aim_cell(pawn, target.get("pos", []), pawn.heading)
+
+
+func _strike(pawn: Node3D, event: Dictionary, beat: BattleBeat, skill: bool) -> void:
+	if beat.downs.has(event.actor):
+		return
+	var key := _attack_key(event)
+	var yaw := _attack_yaw(pawn, event, beat)
+	var contact := _emit_attack_contact if not pawn is Melee or beat.hits.has(key) else Callable()
+	if skill:
+		beat.contacts[key] = pawn.release_gap(event.action_id, yaw, contact, reduced)
+	elif not reduced:
+		beat.contacts[key] = pawn.attack(yaw, contact)
+
+
+func _strike_charger(pawn: Node3D, event: Dictionary, beat: BattleBeat, skill: bool) -> void:
+	if beat.downs.has(event.actor):
+		return
+	if skill:
+		var movement: Dictionary = beat.charges.get(event.action_id, {})
+		var landing: Vector3 = pawn.position if movement.is_empty() else _world(_at(movement.position))
+		var yaw := _intent_facing(event.get("facing"), int(beat.rows[event.actor].facing))
+		beat.contacts[_attack_key(event)] = pawn.release_charge(yaw, landing, reduced)
+	elif pawn.active_cast.is_empty() and not pawn.shell_seam:
+		_strike(pawn, event, beat, false)
+
+
+func _strike_caster(pawn: Node3D, event: Dictionary, beat: BattleBeat, skill: bool) -> void:
+	if beat.downs.has(event.actor):
+		return
+	var key := _attack_key(event)
+	var cast_id := str(event.get("action_id", ""))
+	var move_id := str(event.get("move", ""))
+	var yaw := _attack_yaw(pawn, event, beat)
+	if skill:
+		var facing := _intent_facing(event.get("facing"), int(beat.rows[event.actor].facing))
+		yaw = _general_cast_yaw(pawn, move_id, event.get("cells", []), facing)
+	if move_id == "EL04-B":
+		if beat.side_steps.has(cast_id):
+			var landing := _world(_at(beat.side_steps[cast_id].position))
+			var sideways: Vector3 = landing - pawn.position
+			var step_yaw := yaw if sideways.length_squared() < 0.0001 else _yaw(sideways)
+			beat.contacts[key] = pawn.release_side_step(move_id, cast_id, step_yaw, landing, reduced)
+		else:
+			pawn.apply_boss_event("cancel", move_id, cast_id, yaw, reduced)
+		return
+	beat.contacts[key] = pawn.apply_boss_event("release" if skill else "attack", move_id, cast_id, yaw, reduced)
+	if pawn is GoblinCrossbow and beat.bolt_hits.has(key):
+		beat.contacts[key] = _goblin_bolt(pawn, event, beat.contacts[key])
+
+
+func _play_guard_events(events: Array[Dictionary], beat: BattleBeat) -> Dictionary:
 	var guards := {}
 	for event in events:
-		if event.type not in ["shared_shield", "guard_redirect"] or downs.has(event.actor):
+		if event.type not in ["shared_shield", "guard_redirect"] or beat.downs.has(event.actor):
 			continue
 		var guard = actors.get(event.actor, {}).get("node")
 		if not guard is RingGuard:
@@ -1752,15 +1838,20 @@ func _animate(events: Array[Dictionary], by_id: Dictionary, finished: bool, relo
 			guard.raise_shield()
 		else:
 			guards[event.actor] = true
-			var lag := float(contacts.get(str(event.attacker) + "/" + str(event.action_id), 0.0))
+			var lag := float(beat.contacts.get(str(event.attacker) + "/" + str(event.action_id), 0.0))
 			if lag > 0.0:
 				_defer(lag, guard.brace)
 			else:
 				guard.brace()
+	return guards
+
+
+func _mark_hits(events: Array[Dictionary], beat: BattleBeat, spear_marks: Dictionary, guards: Dictionary) -> Dictionary:
+	var reactions := {}
 	for event in events:
-		if event.type != "hit" or not by_id.has(event.target):
+		if event.type != "hit" or not beat.rows.has(event.target):
 			continue
-		var lag := float(contacts.get(_attack_key(event), 0.0))
+		var lag := float(beat.contacts.get(_attack_key(event), 0.0))
 		var damaged := int(event.get("actual_hp_damage", 0))
 		var absorbed := int(event.get("absorbed", 0))
 		if (damaged > 0 or absorbed > 0) and (actors.has(event.actor) or actors.has(event.target)):
@@ -1768,11 +1859,11 @@ func _animate(events: Array[Dictionary], by_id: Dictionary, finished: bool, relo
 			if event.get("action") == "M01-A" and spear_marks.has(str(event.actor) + "/" + str(event.target)):
 				label += " · 受阻"
 			if lag > 0:
-				_defer(lag, _mark.bind(event.target, by_id[event.target].pos, label, damaged == 0))
+				_defer(lag, _mark.bind(event.target, beat.rows[event.target].pos, label, damaged == 0))
 			else:
-				_mark(event.target, by_id[event.target].pos, label, damaged == 0)
-		if downs.has(event.target):
-			downs[event.target]["lag"] = maxf(float(downs[event.target].get("lag", 0.0)), lag)
+				_mark(event.target, beat.rows[event.target].pos, label, damaged == 0)
+		if beat.downs.has(event.target):
+			beat.downs[event.target]["lag"] = maxf(float(beat.downs[event.target].get("lag", 0.0)), lag)
 		elif actors.has(event.target) and actors[event.target].node is Actor and damaged > 0:
 			var clip := Actor.BLOCK if event.get("front_guard", false) else Actor.HIT
 			if not reactions.has(event.target) or clip == Actor.BLOCK:
@@ -1785,16 +1876,23 @@ func _animate(events: Array[Dictionary], by_id: Dictionary, finished: bool, relo
 				_defer(lag, reaction)
 			else:
 				reaction.call()
+	return reactions
+
+
+func _mark_cast_delays(events: Array[Dictionary], beat: BattleBeat) -> void:
 	for event in events:
-		if event.type == "cast_delayed" and by_id.has(event.target):
+		if event.type == "cast_delayed" and beat.rows.has(event.target):
 			audit.mist_delays[event.cast_id] = {"actor": event.actor, "target": event.target,
 				"release_tick": event.release_tick}
-			var delay := float(mist_contacts.get(str(event.actor) + "/" + str(event.target), 0.0))
-			var show_delay := _mark.bind(event.target, by_id[event.target].pos, "延咒", false)
+			var delay := float(beat.mist_contacts.get(str(event.actor) + "/" + str(event.target), 0.0))
+			var show_delay := _mark.bind(event.target, beat.rows[event.target].pos, "延咒", false)
 			if delay > 0.0:
 				_defer(delay, show_delay)
 			else:
 				show_delay.call()
+
+
+func _play_reactions(beat: BattleBeat, reactions: Dictionary) -> void:
 	for id in reactions:
 		var pawn: Node3D = actors[id].node
 		var lag: float = reactions[id].lag
@@ -1806,10 +1904,10 @@ func _animate(events: Array[Dictionary], by_id: Dictionary, finished: bool, relo
 				hit.call()
 		else:
 			pawn.react(reactions[id].clip, lag, reduced)
-	for id in downs:
+	for id in beat.downs:
 		if actors.has(id):
 			var pawn = actors[id].node
-			var delay := float(downs[id].get("lag", 0.0))
+			var delay := float(beat.downs[id].get("lag", 0.0))
 			if _uses_general_casts(pawn):
 				pawn.active_cast = ""
 				pawn.active_move = ""
@@ -2122,7 +2220,7 @@ func _mist_shot(pawn: Node3D, event: Dictionary, by_id: Dictionary, hit: String)
 
 
 func _ado_effect(event: Dictionary, actor: Dictionary) -> void:
-	var move_id: String = event.get("move", "")
+	var move_id := str(event.get("move", ""))
 	match event.type:
 		"windup":
 			audit.ado_windups[move_id] = int(audit.ado_windups.get(move_id, 0)) + 1

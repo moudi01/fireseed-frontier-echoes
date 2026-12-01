@@ -1,20 +1,17 @@
-extends Node3D
+extends "res://base_actor.gd"
 
-signal clip_started(clip: String)
-
-var model: Node3D
-var player: AnimationPlayer
 var skeleton: Skeleton3D
 var nock := -1
 var kind := ""
 var archer := false
-var destination := Vector3.ZERO
-var heading := 0.0
 var guarded := false
 var cast_id := ""
-var fallen := false
 var still := false
-var motion: Tween
+
+
+func assemble_board(scene: PackedScene, _travel: AnimationLibrary, unit: String,
+		_profile: Dictionary) -> bool:
+	return assemble(scene, unit)
 
 
 func assemble(scene: PackedScene, unit: String) -> bool:
@@ -40,12 +37,7 @@ func assemble(scene: PackedScene, unit: String) -> bool:
 
 
 func snap(point: Vector3, yaw: float, down: bool, reduced := false) -> void:
-	_stop_motion()
-	position = point
-	destination = point
-	heading = yaw
-	rotation.y = yaw
-	fallen = down
+	_snap_transform(point, yaw, down)
 	still = reduced
 	cast_id = ""
 	model.position = Vector3(0.0, 0.25, -0.64) if down else Vector3.ZERO
@@ -56,10 +48,7 @@ func snap(point: Vector3, yaw: float, down: bool, reduced := false) -> void:
 func travel(point: Vector3, yaw: float) -> void:
 	if fallen or not cast_id.is_empty():
 		return
-	_stop_motion()
-	motion = create_tween()
-	motion.tween_property(self, "position", point, 0.22)
-	motion.parallel().tween_property(self, "rotation:y", rotation.y + angle_difference(rotation.y, yaw), 0.12)
+	_tween_travel(point, yaw, 0.22, 0.12)
 
 
 func observe_guard(active: bool, restore: bool, reduced: bool) -> void:
@@ -85,7 +74,7 @@ func draw_bow(id: String, point: Vector3, yaw: float, restore: bool, reduced: bo
 		return
 	cast_id = id
 	still = reduced
-	_stop_motion()
+	_cancel()
 	position = point
 	rotation.y = yaw
 	if restore or reduced:
@@ -121,10 +110,7 @@ func arrow_origin() -> Vector3:
 
 
 func _start(label: String, speed := 1.0) -> void:
-	var clip := kind + label
-	player.play(clip, 0.04, speed)
-	player.seek(0.0, true)
-	clip_started.emit(clip)
+	_play_clip(kind + label, 0.04, speed, 0.0)
 
 
 func _finished(_clip: StringName) -> void:
@@ -134,13 +120,6 @@ func _finished(_clip: StringName) -> void:
 
 
 func _idle() -> void:
-	player.play(kind + ("Hold" if not fallen and (guarded or not cast_id.is_empty()) else "Ready"))
-	player.advance(0.0)
-	if still or fallen:
-		player.pause()
+	var label := "Hold" if not fallen and (guarded or not cast_id.is_empty()) else "Ready"
+	_play_idle_clip(kind + label, still or fallen)
 	skeleton.force_update_all_bone_transforms()
-
-
-func _stop_motion() -> void:
-	if motion != null and motion.is_valid():
-		motion.kill()

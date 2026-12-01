@@ -1,6 +1,4 @@
-extends Node3D
-
-signal clip_started(clip: String)
+extends "res://base_actor.gd"
 
 const GUARD := "ShieldGuard"
 const MOVE := "ShieldAdvance"
@@ -10,11 +8,6 @@ const BLOCK := "ShieldBlock"
 const HIT := "ShieldHit"
 const DOWN := "ShieldDown"
 
-var player: AnimationPlayer
-var destination: Vector3
-var heading := 0.0
-var fallen := false
-var motion: Tween
 var last_stop := -1
 var guard_clip: String
 var move_clip: String
@@ -25,6 +18,11 @@ var down_clip: String
 var stop_time: float
 var attack_entry: float
 var attack_contact: float
+
+
+func assemble_board(scene: PackedScene, travel_library: AnimationLibrary, _kind: String,
+		profile: Dictionary) -> bool:
+	return assemble(scene, travel_library, profile)
 
 
 func assemble(scene: PackedScene, travel_library: AnimationLibrary, profile: Dictionary,
@@ -51,22 +49,23 @@ func assemble(scene: PackedScene, travel_library: AnimationLibrary, profile: Dic
 
 
 func _attach_model(scene: PackedScene, travel_library: AnimationLibrary, required: Array, require_root := true) -> bool:
-	var model := scene.instantiate() as Node3D
-	var animation_player := model.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	var instance := scene.instantiate() as Node3D
+	var animation_player := instance.find_child("AnimationPlayer", true, false) as AnimationPlayer
 	if animation_player == null:
-		model.free()
+		instance.free()
 		return false
 	for clip in required:
 		if not animation_player.has_animation(clip):
-			model.free()
+			instance.free()
 			return false
 	if travel_library == null:
 		travel_library = _in_place_from_player(animation_player, move_clip, require_root)
 		if travel_library == null:
-			model.free()
+			instance.free()
 			return false
 	animation_player.add_animation_library("board", travel_library)
 	player = animation_player
+	model = instance
 	add_child(model)
 	return true
 
@@ -102,13 +101,8 @@ static func _in_place_from_player(original: AnimationPlayer, clip: String, requi
 
 
 func snap(point: Vector3, yaw: float, down: bool, still := false) -> void:
-	_cancel()
-	position = point
-	destination = point
-	rotation.y = yaw
-	heading = yaw
+	_snap_transform(point, yaw, down)
 	last_stop = -1
-	fallen = down
 	if down:
 		_pose(down_clip, player.get_animation(down_clip).length)
 	else:
@@ -117,31 +111,19 @@ func snap(point: Vector3, yaw: float, down: bool, still := false) -> void:
 			player.play(guard_clip)
 
 
-func _cancel() -> void:
-	if motion != null and motion.is_valid():
-		motion.kill()
-	motion = null
-
-
 func _pose(clip: String, time: float) -> void:
-	player.play(clip)
-	player.seek(time, true)
-	player.pause()
+	_sample_clip(clip, time)
 
 
 func _play(clip: String, start := 0.0, speed := 1.0, blend := 0.06) -> void:
-	player.play(clip, blend, speed)
-	if start > 0.0:
-		player.seek(start, true)
-	clip_started.emit(clip.get_file())
+	_play_clip(clip, blend, speed, start if start > 0.0 else -1.0)
 
 
 func travel(point: Vector3, yaw: float) -> void:
 	if fallen:
 		return
 	_cancel()
-	destination = point
-	heading = yaw
+	_set_destination(point, yaw)
 	var duration := 0.26
 	_play("board/" + move_clip, 0.0, 2.8)
 	motion = create_tween()
@@ -155,10 +137,6 @@ func travel(point: Vector3, yaw: float) -> void:
 func _play_stop() -> void:
 	last_stop = Time.get_ticks_msec()
 	_play(stop_clip)
-
-
-func _closest_yaw(yaw: float) -> float:
-	return rotation.y + angle_difference(rotation.y, yaw)
 
 
 func attack(yaw: float, contact: Callable) -> float:

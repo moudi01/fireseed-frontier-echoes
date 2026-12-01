@@ -16,6 +16,10 @@ var _arrow_origin := Vector3.ZERO
 var _held_arrow: MeshInstance3D
 
 
+func assemble_board(scene: PackedScene, travel_library: AnimationLibrary, _kind: String, profile: Dictionary) -> bool:
+	return assemble_bow(scene, travel_library, profile)
+
+
 func assemble_bow(scene: PackedScene, travel_library: AnimationLibrary, profile: Dictionary) -> bool:
 	if not super.assemble(scene, travel_library, profile, [DRAW, AIM, LOOSE, CANCEL_LOADED]):
 		return false

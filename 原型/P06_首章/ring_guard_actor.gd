@@ -1,6 +1,4 @@
-extends Node3D
-
-signal clip_started(clip: String)
+extends "res://base_actor.gd"
 
 const READY := "EN04Ready"
 const RAISE := "EN04Raise"
@@ -10,16 +8,10 @@ const CUT := "EN04Cut"
 const GUARDED_CUT := "EN04GuardedCut"
 const HURT := "EN04Hurt"
 
-var model: Node3D
-var player: AnimationPlayer
 var skeleton: Skeleton3D
 var plate_bone := -1
-var destination := Vector3.ZERO
-var heading := 0.0
 var guarded := false
-var fallen := false
 var still := false
-var motion: Tween
 
 
 func assemble(scene: PackedScene) -> bool:
@@ -42,13 +34,7 @@ func assemble(scene: PackedScene) -> bool:
 
 
 func snap(point: Vector3, yaw: float, down: bool, reduced := false) -> void:
-	if motion != null and motion.is_valid():
-		motion.kill()
-	position = point
-	destination = point
-	heading = yaw
-	rotation.y = yaw
-	fallen = down
+	_snap_transform(point, yaw, down)
 	still = reduced
 	model.rotation = Vector3(1.38, 0.0, 0.24) if down else Vector3.ZERO
 	model.position = Vector3(0.0, 0.31, -0.63) if down else Vector3.ZERO
@@ -58,11 +44,7 @@ func snap(point: Vector3, yaw: float, down: bool, reduced := false) -> void:
 func travel(point: Vector3, yaw: float) -> void:
 	if fallen:
 		return
-	if motion != null and motion.is_valid():
-		motion.kill()
-	motion = create_tween()
-	motion.tween_property(self, "position", point, 0.22)
-	motion.parallel().tween_property(self, "rotation:y", rotation.y + angle_difference(rotation.y, yaw), 0.12)
+	_tween_travel(point, yaw, 0.22, 0.12)
 
 
 func observe_protection(active: bool, restore: bool, reduced: bool) -> void:
@@ -96,9 +78,7 @@ func impact() -> void:
 
 func _start(clip: String) -> void:
 	# Repeated entries are distinct committed events, even if the clip is still playing.
-	player.play(clip, 0.06)
-	player.seek(0.0, true)
-	clip_started.emit(clip)
+	_play_clip(clip, 0.06, 1.0, 0.0)
 
 
 func _finished(_clip: StringName) -> void:
@@ -107,8 +87,5 @@ func _finished(_clip: StringName) -> void:
 
 func _idle() -> void:
 	var clip := HOLD if guarded and not fallen else READY
-	player.play(clip)
-	player.advance(0.0)
-	if fallen or still:
-		player.pause()
+	_play_idle_clip(clip, fallen or still)
 	skeleton.force_update_all_bone_transforms()

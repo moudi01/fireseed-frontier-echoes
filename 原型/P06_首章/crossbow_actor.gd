@@ -14,6 +14,10 @@ var _launches: Dictionary = {}
 var _locked := false
 
 
+func assemble_board(scene: PackedScene, travel_library: AnimationLibrary, _kind: String, profile: Dictionary) -> bool:
+	return assemble_crossbow(scene, travel_library, profile)
+
+
 func assemble_crossbow(scene: PackedScene, travel_library: AnimationLibrary, profile: Dictionary) -> bool:
 	if not super.assemble(scene, travel_library, profile, [LOCK, KEEP, BREACH, LOWER, RELOAD]):
 		return false

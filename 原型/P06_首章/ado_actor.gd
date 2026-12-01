@@ -1,4 +1,4 @@
-extends Node3D
+extends "res://base_actor.gd"
 
 const Equipment = preload("res://ado_equipment.gd")
 const JOINTS := ["upper_arm.L", "forearm.L", "upper_arm.R", "forearm.R", "chest", "head"]
@@ -19,20 +19,15 @@ const POSES := {
 const RELEASES := {"MG01-A": "sweep", "MG01-B": "brace", "MG01-C": "call"}
 const GUARD_ROLL := {"MG01-B": -72.0, "brace": -96.0}
 
-var model: Node3D
 var skeleton: Skeleton3D
 var bones: Array[int] = []
 var rest: Array[Quaternion] = []
 var reference_frames: Array[Quaternion] = []
-var destination := Vector3.ZERO
-var heading := 0.0
-var fallen := false
 var reduced := false
 var pending := ""
 var cast_id := ""
 var remembering := false
 var released := false
-var motion: Tween
 var pose: Tween
 
 
@@ -59,15 +54,9 @@ func assemble(scene: PackedScene) -> bool:
 
 
 func snap(point: Vector3, yaw: float, down: bool, still := false) -> void:
-	if motion != null and motion.is_valid():
-		motion.kill()
+	_snap_transform(point, yaw, down)
 	if pose != null and pose.is_valid():
 		pose.kill()
-	position = point
-	destination = point
-	rotation.y = yaw
-	heading = yaw
-	fallen = down
 	reduced = still
 	released = false
 	model.rotation = Vector3(1.22, 0, 0.24) if fallen else Vector3.ZERO
@@ -78,11 +67,7 @@ func snap(point: Vector3, yaw: float, down: bool, still := false) -> void:
 func travel(point: Vector3, yaw: float) -> void:
 	if fallen:
 		return
-	if motion != null and motion.is_valid():
-		motion.kill()
-	motion = create_tween()
-	motion.tween_property(self, "position", point, 0.22)
-	motion.parallel().tween_property(self, "rotation:y", rotation.y + angle_difference(rotation.y, yaw), 0.12)
+	_tween_travel(point, yaw, 0.22, 0.12)
 
 
 func show_state(action: Dictionary, yaw: float, memory: bool, restore: bool) -> void:
