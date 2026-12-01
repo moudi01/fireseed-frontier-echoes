@@ -5,6 +5,8 @@ const INK := Color("e9dbc0")
 const MUTED := Color("c2ae91")
 const GOLD := Color("e7bd75")
 const WOUNDED := Color("f7ac8e")
+const CLOSING_PUNCTUATION := "，。、！？：；）】》」』”’…"
+const OPENING_PUNCTUATION := "（【《「『“‘"
 
 var choices: VBoxContainer
 
@@ -27,11 +29,11 @@ func present(memory: Dictionary, actors: Array, portrait: Texture2D) -> void:
 	var story := _section("Story", "30271e", "6b533b")
 	if memory.enabled:
 		var first: bool = memory.number == 1
-		_label(story, AdoStory.UI["DLG.W1_PROMPT" if first else "DLG.W2_PROMPT"], MUTED, 16)
-		_label(story, AdoStory.STORY["MG01.W1_70" if first else "MG01.W2_35"][0], INK, 19)
+		_passage(story, AdoStory.UI["DLG.W1_PROMPT" if first else "DLG.W2_PROMPT"], MUTED, 16)
+		_passage(story, AdoStory.STORY["MG01.W1_70" if first else "MG01.W2_35"][0], INK, 19)
 	else:
 		_label(story, "保留记忆尚未解锁", GOLD, 17)
-		_label(story, "战斗已暂停。本场前段已跳过出示铜哨，当前无法直接确认，请先跳过并在战后经「旧档案」追忆补做。", INK, 16)
+		_passage(story, "战斗已暂停。本场前段已跳过出示铜哨，当前无法直接确认，请先跳过并在战后经「旧档案」追忆补做。", INK, 16)
 
 	choices = VBoxContainer.new()
 	choices.name = &"Choices"
@@ -110,13 +112,45 @@ func _section(section_name: String, fill: String, edge: String) -> VBoxContainer
 	return column
 
 
-func _label(parent: Container, words: String, tint: Color, pixels: int) -> void:
+func _label(parent: Container, words: String, tint: Color, pixels: int) -> Label:
 	var label := Label.new()
 	label.text = words
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	label.theme_type_variation = "PanelText%d" % pixels
 	label.add_theme_color_override("font_color", tint)
 	parent.add_child(label)
+	return label
+
+
+func _passage(parent: Container, words: String, tint: Color, pixels: int) -> void:
+	var label := _label(parent, words, tint, pixels)
+	label.set_meta("source_copy", words)
+	var reflow := _wrap_passage.bind(label, words)
+	label.resized.connect(reflow, CONNECT_DEFERRED)
+	label.theme_changed.connect(reflow, CONNECT_DEFERRED)
+	reflow.call_deferred()
+
+
+func _wrap_passage(label: Label, words: String) -> void:
+	if not is_instance_valid(label) or label.size.x <= 0:
+		return
+	var font := label.get_theme_font("font")
+	var px := label.get_theme_font_size("font_size")
+	var lines := PackedStringArray()
+	var line := ""
+	var group := ""
+	for index in words.length():
+		group += words[index]
+		if index + 1 < words.length() and (OPENING_PUNCTUATION.contains(words[index]) \
+				or CLOSING_PUNCTUATION.contains(words[index + 1])):
+			continue
+		if not line.is_empty() and font.get_string_size(line + group, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x > floorf(label.size.x):
+			lines.append(line)
+			line = ""
+		line += group
+		group = ""
+	lines.append(line)
+	label.text = "\n".join(lines)
 
 
 func _style(fill: String, edge: String, padding: float) -> StyleBoxFlat:
