@@ -1,6 +1,13 @@
 extends Node
 
 const Measurement = preload("res://measure.gd")
+const UI_CHECKS := {
+	"settings-dialog": "res://smoke_dialog_checks.gd",
+	"opening-flow": "res://smoke_dialog_checks.gd",
+	"explore-march-ui": "res://smoke_march_checks.gd",
+	"town-drawers": "res://smoke_town_drawer_checks.gd",
+	"finale-b-endings": "res://smoke_finale_b_checks.gd",
+}
 const FORTRESS_ART_LABELS := {"B1": "watch", "B2": "flank", "G": "keep", "L": "trench"}
 var app: Control
 var steps: Array = []
@@ -47,7 +54,8 @@ func start(root: Control, scenario: String) -> void:
 	mode = scenario
 	# The existing rule fixtures intentionally exercise optional town actions out of order.
 	# The onboarding fixture exercises the same input lock as a player session.
-	app._town_guide_enabled = mode == "town-onboarding"
+	if mode not in ["town-onboarding", "town-drawers"]:
+		app._town_guide_enabled = false
 	mouse = mode == "full-mouse" or "--mouse" in OS.get_cmdline_user_args()
 	map_route_check = mouse and "--map-route-check" in OS.get_cmdline_user_args()
 	feedback_check = "--combat-feedback-check" in OS.get_cmdline_user_args()
@@ -5543,7 +5551,13 @@ func _wait_until(condition: Callable, timeout_ms: int) -> bool:
 
 
 func _run() -> void:
-	if mode == "session-busy":
+	if UI_CHECKS.has(mode):
+		if await _wait_ready():
+			var checks: Script = load(UI_CHECKS[mode])
+			if checks == null or not checks.can_instantiate() or not await checks.run(self):
+				if failure.is_empty():
+					failure = "Unable to complete smoke scenario: " + mode
+	elif mode == "session-busy":
 		await _check_session_busy()
 	elif mode == "town-onboarding":
 		if await _wait_ready():
