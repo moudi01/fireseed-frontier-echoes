@@ -141,7 +141,7 @@ static func build_scene(quest_id: String, stage: String, view: Dictionary, repla
 		var fee := registration.duplicate()
 		fee.erase("day")
 		lines.append(_line("暮汀 · " + str(home[0]), home[1], "%s 第 %d 日已付 %s，取回地点已经登记。" % [
-			field.statement, int(registration.day), cost_text(fee)]))
+			_field_directions(quest_id, field), int(registration.day), cost_text(fee)]))
 		if not field.last_attempt.is_empty():
 			lines.append(_line(site, "沈砚", "上次调查未取到%s。原物仍在%s，重试无需再付定位费。" % [script.item, field.site_name]))
 		if quest_id == "MG01":
@@ -178,13 +178,19 @@ static func build_scene(quest_id: String, stage: String, view: Dictionary, repla
 				_: choices[0].label = "城镇代领 · " + label
 			var field: Dictionary = entry.field
 			var home: Array = script.scenes[2]
-			lines.append(_line("暮汀 · " + str(home[0]), home[1], field.statement + "\n" + _investigation_quote(field.quote, script.item)))
+			lines.append(_line("暮汀 · " + str(home[0]), home[1], _field_directions(quest_id, field) + "\n" + _investigation_quote(field.quote, script.item)))
 			choices.append(_choice("现场自取 · 付 %s 锁定%s" % [cost_text(cost(quest_id, entry)), field.site_name], "clue",
 				["locate", quest_id, "CONFIRM"], false, field.locate_blocker))
 		choices.append(_choice("暂且搁置"))
 	else:
 		return {}
 	return {"title": script.title, "lines": lines, "choices": choices, "after_lines": after_lines}
+
+
+static func _field_directions(quest_id: String, field: Dictionary) -> String:
+	if quest_id == "MG04":
+		return "按归还单去%s的%s，刻名扳手仍在柜内。" % [field.region_name, field.site_name]
+	return field.statement
 
 
 static func _investigation_quote(quote: Dictionary, item: String) -> String:

@@ -29,7 +29,7 @@ static func run(smoke) -> bool:
 		var buttons: Dictionary = app._town_event.buttons
 		var lines := str(app._town_event._scene.lines)
 		if not buttons.has_all(["choice-quest %s collect CONFIRM" % general, "choice-clue locate %s CONFIRM" % general]) \
-				or site not in lines or ("%d 份补给" % int(quote.supply)) not in lines or "1 战、1 个行动日" not in lines:
+				or not _directions_match(entry, lines) or ("%d 份补给" % int(quote.supply)) not in lines or "1 战、1 个行动日" not in lines:
 			return _fail(smoke, "Both paths and the live trip quote must be visible")
 		if not await smoke._press("choice-close") or not await smoke._wait_evidence_close() or int(app.client.frame.state_version) != version:
 			return _fail(smoke, "Cancel must keep the save unchanged")
@@ -46,7 +46,7 @@ static func run(smoke) -> bool:
 		if entry.stage != "field" or not entry.collection.is_empty() or not await smoke._reach_evidence_choices(general):
 			return _fail(smoke, "Registration must leave the original at the field site")
 		var button: Button = app._town_event.buttons["choice-recover start %s CONFIRM" % general]
-		if app._town_event.buttons.has("choice-quest %s collect CONFIRM" % general) or button.disabled == entry.field.can_start:
+		if not _directions_match(entry, str(app._town_event._scene.lines)) or app._town_event.buttons.has("choice-quest %s collect CONFIRM" % general) or button.disabled == entry.field.can_start:
 			return _fail(smoke, "The registered trip did not reflect the available deployment and supply")
 		return true
 	if route == "start":
@@ -90,6 +90,10 @@ static func run(smoke) -> bool:
 			return _fail(smoke, "The completed field receipt must name the original site without offering another reward")
 		return int(app.client.frame.state_version) == version
 	return _fail(smoke, "Choose locate, town, start, retreat, win or revisit")
+
+
+static func _directions_match(entry: Dictionary, lines: String) -> bool:
+	return entry.field.region_name in lines and entry.field.site_name in lines and "脉炉工场" not in lines
 
 
 static func _fail(smoke, message: String) -> bool:
