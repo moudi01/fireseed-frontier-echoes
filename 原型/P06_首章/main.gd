@@ -51,6 +51,8 @@ const PANEL_LARGE_TEXT := {15: 20, 16: 22, 17: 23, 18: 24, 19: 26, 23: 30, 24: 3
 const GEAR_SLOTS := {"weapon": "武器", "armor": "护甲"}
 const GEAR_STATS := {"hp": "生命上限", "physical_attack": "物攻", "magic_attack": "魔攻",
 	"healing_power": "治疗强度", "physical_defense": "物防", "magic_defense": "魔防"}
+const MemoryCopy := preload("res://memory_copy.gd")
+const SevStory := preload("res://sev_story.gd")
 const AdoStory := preload("res://ado_story.gd")
 const ADO_MOVE_NAMES := {"MG01-A": "断誓横阵", "MG01-B": "留守壁垒", "MG01-C": "归队点名"}
 const ADO_CHAPTER_REPORT_RECEIPT := "fact-ST-201,CH2_COMPLETE"
@@ -325,6 +327,9 @@ var _default_playback := true
 var _committed_memory_window := ""
 var _ado_first_report_receipt := ""
 var _ado_recall_completed := false
+var _sev_recall_completed := false
+var _sev_first_report_receipt := ""
+var _chapter_completion_story := ""
 var _ado_combat_story: AdoStory
 var _memory_reply := ""
 var _new_warning := false
@@ -855,6 +860,7 @@ func _refresh(row: Dictionary) -> void:
 	var returned_report := _pending_hunt_report(view, true)
 	var ado_report_was_delivered: bool = view.get("hunt", {}).get("reported", false)
 	var ado_was_awake: bool = view.get("hunt", {}).get("awakened", false)
+	var sev_before: Dictionary = view.get("sev_hunt", {})
 	var previous_battle_memory: Dictionary = view.get("battle_memory", {})
 	var was_commissioned: bool = view.get("commissioned", false)
 	var previous_phase: String = view.get("phase", "")
@@ -867,8 +873,14 @@ func _refresh(row: Dictionary) -> void:
 	view = model.get("slice", {})
 	_ado_recall_completed = row.get("status") == "COMMITTED" and prior_recall.get("general_id") == "MG01" \
 		and not ado_was_awake and view.get("hunt", {}).get("awakened", false)
+	_sev_recall_completed = row.get("status") == "COMMITTED" and prior_recall.get("general_id") == "MG02" \
+		and not sev_before.get("awakened", false) and view.get("sev_hunt", {}).get("awakened", false)
+	if not _is_sev_report_receipt(model.get("active")):
+		_sev_first_report_receipt = ""
 	if not _is_ado_report_receipt(model.get("active")):
 		_ado_first_report_receipt = ""
+	if _ado_first_report_receipt.is_empty() and _sev_first_report_receipt.is_empty():
+		_chapter_completion_story = ""
 	if previous_phase != view.get("phase", "") or not view.get("protection_cases", {}).get("field", []).any(
 			func(case: Dictionary) -> bool:
 				return case.get("at_scene", false) and not case.has("transit") and not case.has("receipt") \
@@ -889,11 +901,12 @@ func _refresh(row: Dictionary) -> void:
 	var phase: String = view.get("phase", "")
 	if phase != "EXPLORE":
 		_ado_field_story = ""
-	elif view.get("ado_expedition", false) and row.get("status") == "COMMITTED":
+	elif not view.get("memory_expedition", "").is_empty() and row.get("status") == "COMMITTED":
+		var id: String = view.memory_expedition
 		if previous_phase == "TOWN":
-			_ado_field_story = "ST201.HUNT_DEPART"
-		elif previous_phase == "BATTLE" and battle is Dictionary and battle.encounter == "BATTLE-MG01" and battle.result == "VICTORY":
-			_ado_field_story = "MG01.POST_WIN_AWAKEN" if view.hunt.awakened else "MG01.POST_WIN_NORMAL"
+			_ado_field_story = MemoryCopy.stage(id) + ".HUNT_DEPART"
+		elif previous_phase == "BATTLE" and battle is Dictionary and battle.encounter == "BATTLE-" + id and battle.result == "VICTORY":
+			_ado_field_story = id + (".POST_WIN_AWAKEN" if _hunt_by_id(id).awakened else ".POST_WIN_NORMAL")
 	var merger_pending: bool = view.get("finale", {}).get("merger", {}).get("pending", false)
 	if phase != "FINAL_CHOICE" or was_merger_pending != merger_pending:
 		finale_terms_open = false
@@ -904,12 +917,13 @@ func _refresh(row: Dictionary) -> void:
 		var receipt: Dictionary = _hunt_by_id(_committed_memory_window.get_slice("-", 0)).get("memory_reply", {}) if phase == "TOWN" else (
 			battle.get("memory_reply", {}) if battle is Dictionary else {})
 		if receipt.get("id") == _committed_memory_window:
-			if _committed_memory_window.begins_with("MG01-"):
-				var first := _committed_memory_window == "MG01-W1"
+			var id := _committed_memory_window.get_slice("-", 0)
+			if MemoryCopy.supported(id):
+				var first := _committed_memory_window.ends_with("-W1")
 				if receipt.get("skipped", false):
-					_memory_reply = AdoStory.STORY["MG01.W1_SKIP" if first else "MG01.W2_SKIP"][0]
+					_memory_reply = MemoryCopy.pages(id + (".W1_SKIP" if first else ".W2_SKIP"))[0]
 				else:
-					_memory_reply = AdoStory.STORY["MG01.W1_70" if first else "MG01.W2_35"][1]
+					_memory_reply = MemoryCopy.pages(id + (".W1_70" if first else ".W2_35"))[1]
 			else:
 				var line: Dictionary = receipt.line
 				_memory_reply = "%s   %s" % [line.speaker, line.text]
@@ -999,6 +1013,14 @@ func _refresh(row: Dictionary) -> void:
 		if not initial_snapshot and row.get("status") == "COMMITTED" \
 				and not ado_report_was_delivered and ado.get("reported", false):
 			_ado_first_report_receipt = _ado_first_report_reward(ado)
+		var sev: Dictionary = view.get("sev_hunt", {})
+		if not initial_snapshot and row.get("status") == "COMMITTED" and not sev_before.get("reported", false) and sev.get("reported", false):
+			var next_hint := "两份讨伐报告已齐。" if ado.reported else _chapter_missing_report(ado, "断誓堡垒")
+			_sev_first_report_receipt = SevStory.UI["DLG.FIRST_REWARD"].format({"next_hint": next_hint})
+		if not initial_snapshot and row.get("status") == "COMMITTED" and ado.get("reported", false) and sev.get("reported", false) \
+				and (not sev_before.get("reported", false) or not ado_report_was_delivered):
+			_chapter_completion_story = "CH2.COMPLETE_" + ("BOTH_AWAKEN" if ado.awakened and sev.awakened else (
+				"MG01_ONLY" if ado.awakened else "MG02_ONLY" if sev.awakened else "NONE_AWAKEN"))
 	if row.get("files", {}).get("save.json") != null:
 		save_version = int(view.get("save_version", 0))
 	if int(row["state_version"]) > 0 or view.get("commissioned", false):
@@ -1071,6 +1093,12 @@ func _set_danger() -> void:
 			elif move_id == "MG01-C":
 				var lock: Dictionary = _combatants.get(intent.actor_id, {}).get("boss_pending", {})
 				where = ("无历史，改锁中轴" if lock.get("no_history", false) else "沿历史正轴锁格") + " · 至多4格、2人"
+			elif move_id == "MG02-A":
+				where = "复现前两次普攻格 · %d 格" % locked.size()
+			elif move_id == "MG02-B":
+				where = "公开侧线法术锁定 · 至多2人 · 可延咒一次"
+			elif move_id == "MG02-C":
+				where = "凝聚28点个人护盾 · 持续3拍"
 			elif choir:
 				where = "锁定 %d 个治疗目标" % intent.get("locked_targets", []).size()
 				marker = "+"
@@ -1166,7 +1194,7 @@ func _notice(message: String, command := "", args: Array = []) -> void:
 		_explore_guide_contact_step = 2
 	_explore_last_walkto = command == "walkto"
 	if not initial_snapshot and command in ["memory", "remember"] and args.size() == 2 \
-			and (args[0] in ["evidence", "retain"] or (command == "memory" and args[0] == "skip" and str(args[1]).begins_with("MG01-"))):
+			and (args[0] in ["evidence", "retain"] or (command == "memory" and args[0] == "skip" and MemoryCopy.supported(str(args[1]).get_slice("-", 0)))):
 		_committed_memory_window = args[1]
 	var tutorial_action: String = args[0] if command == "tutorial" and not args.is_empty() else ""
 	var book_setup: bool = command == "book" and not args.is_empty() \
@@ -1301,7 +1329,7 @@ func _display_location() -> String:
 		return "暮汀   /   行动日 %d   /   补给 %d" % [int(view.get("day", 0)), int(view.get("supply", 0))]
 	if phase == "MISSING_SEARCH":
 		return "失联调查   /   计划第 %d 日归城" % int(view.rescue.active.returns_on)
-	var investigation: Dictionary = view.get("whistle_recovery", {})
+	var investigation: Dictionary = view.get("original_investigation", {})
 	if phase == "BATTLE" and investigation.get("state") == "battle":
 		return "%s   /   战斗第 %d 拍" % [investigation.site_name, int(view.battle_view.tick)]
 	var site := str(view.get("site", ""))
@@ -1607,8 +1635,8 @@ func _render() -> void:
 		region = str(view.rescue.active.get("origin_region", ""))
 		if region.is_empty():
 			region = "失联调查"
-	elif phase == "BATTLE" and view.get("whistle_recovery", {}).get("state") == "battle":
-		region = view.whistle_recovery.region_name
+	elif phase == "BATTLE" and view.get("original_investigation", {}).get("state") == "battle":
+		region = view.original_investigation.region_name
 	elif view.get("site") == "RESCUE":
 		region = "巡队转运点"
 	elif region.is_empty():
@@ -1720,7 +1748,7 @@ func _render() -> void:
 				_explore_actions()
 		elif phase == "BATTLE":
 			var memory: Dictionary = view.get("battle_memory", {})
-			if memory.get("general_id") == "MG01":
+			if MemoryCopy.supported(memory.get("general_id", "")):
 				_ado_memory_actions(memory)
 			elif not memory.is_empty():
 				_memory_actions(memory, "memory")
@@ -1832,6 +1860,10 @@ func _chapter_goal_text() -> String:
 		var ado: Dictionary = view.get("hunt", {})
 		if not ado.is_empty() and view.get("town_memory", {}).is_empty():
 			var sev: Dictionary = view.get("sev_hunt", {})
+			if sev.get("report_ready", false) and not sev.reported and not (ado.report_ready and not ado.reported):
+				return SevStory.UI["HUD.GOAL_REPORT"]
+			if sev.get("reported", false) and not ado.report_ready:
+				return SevStory.UI["HUD.GOAL_DONE"]
 			if not ado.defeated and not sev.get("report_ready", false):
 				return AdoStory.UI["HUD.GOAL_UNLOCKED"]
 			if ado.report_ready and not ado.reported:
@@ -1842,12 +1874,12 @@ func _chapter_goal_text() -> String:
 				return "可选追忆：在「旧档案」追忆阿铎" if ado.evidence else ADO_REPORT_COPY["UI.S201.HUD.GOAL_RECALL"]
 	elif view.get("phase") == "BATTLE":
 		var snapshot: Dictionary = view.battle_view
-		if snapshot.encounter == "BATTLE-MG01":
+		if snapshot.encounter in ["BATTLE-MG01", "BATTLE-MG02"]:
 			var memory: Dictionary = view.get("battle_memory", {})
 			for index in range(snapshot.events.size() - 1, -1, -1):
 				var note: Dictionary = snapshot.events[index]
 				if note.type == "boss_phase" and (memory.is_empty() or int(memory.number) + 1 == int(note.phase)):
-					return AdoStory.UI["HUD.PHASE_SHIFT"] % (70 if int(note.phase) == 2 else 35)
+					return MemoryCopy.phase_notice(snapshot.encounter.trim_prefix("BATTLE-"), int(note.phase))
 	elif view.get("phase") == "EXPLORE":
 		var scouting: Dictionary = view.get("scouting", {})
 		if not scouting.is_empty():
@@ -2053,6 +2085,9 @@ func _present_town_spotlight(active: bool) -> void:
 func _clear_town_notice() -> void:
 	_ado_first_report_receipt = ""
 	_ado_recall_completed = false
+	_sev_first_report_receipt = ""
+	_sev_recall_completed = false
+	_chapter_completion_story = ""
 	if notice.text.strip_edges() != _town_notice_error:
 		notice.text = ""
 
@@ -2596,8 +2631,8 @@ func _explore_panel_actions() -> void:
 			_explore_log()
 		"goal":
 			_label(actions, _explore_goal_text().trim_suffix("  ▸"), GOLD, 18)
-			if view.get("ado_expedition", false) and view.get("region") == "RG07":
-				_ado_passage(actions, AdoStory.STORY["ST201.HUNT_DEPART"])
+			if not view.get("memory_expedition", "").is_empty():
+				_ado_passage(actions, MemoryCopy.pages(MemoryCopy.stage(view.memory_expedition) + ".HUNT_DEPART"))
 			if view.get("tutorial_area", false):
 				_label(actions, ChapterCopy.text("UI.S04.HUD.TUT01_GUIDE"), MUTED, 16)
 			var contract: Dictionary = view.get("material_goal", {})
@@ -2638,12 +2673,13 @@ func _explore_log() -> void:
 func _contact_deployment_actions() -> void:
 	var field: Dictionary = model.get("map", {})
 	var enemies: Array = field.get("enemy_preview", [])
-	if view.get("region") == "RG02" and not view.get("party", []).any(func(member: Dictionary) -> bool:
+	if view.get("region") in ["RG02", "RG03"] and not view.get("party", []).any(func(member: Dictionary) -> bool:
 			return member.deployed and member.hp > 0 and not str(member.unit_id).begins_with("PET-")):
-		_label(actions, AdoStory.FORTRESS_AMBIENCE, MUTED, 17)
-	if view.get("ado_expedition", false) and enemies.any(func(enemy: Dictionary) -> bool: return enemy.kind == "MG01"):
-		_label(actions, AdoStory.UI["HUD.BOSS_PREVIEW"], GOLD, 16)
-		_ado_passage(actions, AdoStory.STORY["ST201.PRE_BATTLE_SENSE"])
+		_label(actions, SevStory.FOREST_AMBIENCE if view.region == "RG03" else AdoStory.FORTRESS_AMBIENCE, MUTED, 17)
+	var id: String = view.get("memory_expedition", "")
+	if not id.is_empty() and enemies.any(func(enemy: Dictionary) -> bool: return enemy.kind == id):
+		_label(actions, MemoryCopy.ui(id, "HUD.BOSS_PREVIEW"), GOLD, 16)
+		_ado_passage(actions, MemoryCopy.pages(MemoryCopy.stage(id) + ".PRE_BATTLE_SENSE"))
 	if not enemies.is_empty():
 		var outlook := HFlowContainer.new()
 		outlook.add_theme_constant_override("h_separation", 6)
@@ -2892,10 +2928,10 @@ func _try_open_explore_narrative(render_now := false) -> bool:
 		return false
 	if not _ado_field_story.is_empty():
 		var lines: Array[Dictionary] = []
-		for page: String in AdoStory.STORY[_ado_field_story]:
+		for page: String in MemoryCopy.pages(_ado_field_story):
 			lines.append({"location": view.region_name, "speaker": "", "text": page})
 		_ado_field_story = ""
-		_explore_event_scene = {"title": "断誓堡垒讨伐", "lines": lines, "choices": []}
+		_explore_event_scene = {"title": "回声林海讨伐" if view.memory_expedition == "MG02" else "断誓堡垒讨伐", "lines": lines, "choices": []}
 		_explore_event_at = _explore_location_key()
 		_dismiss_explore_notice()
 		_reset_explore_input()
@@ -3652,6 +3688,9 @@ func _render_subtitle() -> void:
 						line["text"] += "第二章两份报告已齐。"
 				else:
 					line["text"] = _ado_first_report_receipt
+			elif _is_sev_report_receipt(active):
+				line = line.duplicate()
+				line["text"] = SevStory.UI["TIP.REPORT_REPLAY"] if _sev_first_report_receipt.is_empty() else _sev_first_report_receipt
 	var can_read: bool = opened and not captions_open and active is Dictionary and not settings_open \
 		and confirmation.is_empty() and not client.blocked \
 		and view.get("battle_memory", {}).is_empty() and view.get("town_memory", {}).is_empty()
@@ -3726,7 +3765,7 @@ func _open_town_event(quest_id: String) -> void:
 	if _town_event_active() or client.busy or client.blocked or settings_open or not confirmation.is_empty():
 		return
 	var stage: String = TownQuestScripts.evidence(quest_id, view).get("stage", "")
-	var replay := stage == "done" or (stage == "field" and quest_id != "MG01")
+	var replay := stage == "done" or (stage == "field" and not MemoryCopy.supported(quest_id))
 	var scene := _town_evidence_scene(quest_id, stage, replay)
 	if scene.is_empty():
 		return
@@ -3764,7 +3803,7 @@ func _finish_town_event_request() -> void:
 	var stage: String = TownQuestScripts.evidence(_town_event_quest, view).get("stage", "")
 	var advanced: bool
 	match request.command:
-		"recover": advanced = view.get("phase") == "BATTLE" and view.get("whistle_recovery", {}).get("state") == "battle"
+		"recover": advanced = view.get("phase") == "BATTLE" and view.get("original_investigation", {}).get("state") == "battle"
 		"clue": advanced = stage == "field"
 		_: advanced = stage == {"record": "witness", "witness": "collect", "collect": "done"}.get(request.stage)
 	if int(client.frame.get("state_version", -1)) <= request.version or not advanced:
@@ -4664,16 +4703,17 @@ func _chapter_actions() -> void:
 		_label(actions, "%s · 已提交的追忆对白" % hunt.name, GOLD, 24)
 		_button("返回旧档案", _remembrance_key(hunt.id), _toggle_remembrance_history.bind(hunt.id))
 		var records: Array = hunt.memory_records
-		if hunt.id == "MG01":
-			_label(actions, AdoStory.UI["TIP.RECALL_REPLAY"], MUTED, 16)
+		if MemoryCopy.supported(hunt.id):
+			if hunt.id == "MG01" or hunt.awakened:
+				_label(actions, MemoryCopy.ui(hunt.id, "TIP.RECALL_REPLAY"), MUTED, 16)
 			if hunt.awakened:
-				_ado_passage(actions, AdoStory.STORY["MG01.RECALL_REPLAY"])
+				_ado_passage(actions, MemoryCopy.pages(hunt.id + ".RECALL_REPLAY"))
 		for index in records.size():
 			var record: Dictionary = records[index]
 			if record.committed:
 				_label(actions, "第 %d 段" % (index + 1), INK, 17)
-				if hunt.id == "MG01":
-					for text: String in AdoStory.STORY["MG01.W1_70" if index == 0 else "MG01.W2_35"]:
+				if MemoryCopy.supported(hunt.id):
+					for text: String in MemoryCopy.pages(hunt.id + (".W1_70" if index == 0 else ".W2_35")):
 						_label(actions, text, MUTED, 16)
 				else:
 					for line in record.lines:
@@ -4727,6 +4767,16 @@ func _chapter_actions() -> void:
 		if int(chapter.seals) > 0:
 			_input_action("应召一名英雄 · 1 枚应召印", "summon", [chapter.summon_id, "CONFIRM"],
 				"使用一枚应召印，应召一名尚未获得的英雄。")
+		if not _chapter_completion_story.is_empty():
+			_label(actions, SevStory.UI["CH2.DLG.COMPLETE"], GOLD, 18)
+			_ado_passage(actions, SevStory.STORY[_chapter_completion_story])
+		var ado: Dictionary = view.get("hunt", {})
+		var sev: Dictionary = view.get("sev_hunt", {})
+		if ado.get("reported", false) != sev.get("reported", false):
+			var progress := _chapter_missing_report(ado, "断誓堡垒") if sev.reported else _chapter_missing_report(sev, "回声林海")
+			_label(actions, progress, MUTED, 16)
+		if sev.get("awakened", false):
+			_label(actions, SevStory.UI["CH2.TIP.BARK_CARVING"], INK, 16)
 		for hunt: Dictionary in view.get("hunts", []):
 			if hunt.defeated:
 				if hunt.has("memory_records"):
@@ -4734,6 +4784,8 @@ func _chapter_actions() -> void:
 				else:
 					_hunt_report(hunt)
 			if hunt.id == "MG02":
+				if not hunt.defeated:
+					_label(actions, "击败猎迹将并安全归城后，才能交存这份报告。", MUTED, 16)
 				_scarf_section(view.scarf)
 	if not view.get("whistle", {}).is_empty():
 		_button("查看铜哨寄存委托", "tasks-whistle", _town_tab.bind("tasks", _town_event_key("MG01")))
@@ -4817,6 +4869,9 @@ func _toggle_first_expedition() -> void:
 func _toggle_chapter_history() -> void:
 	_ado_first_report_receipt = ""
 	_ado_recall_completed = false
+	_sev_first_report_receipt = ""
+	_sev_recall_completed = false
+	_chapter_completion_story = ""
 	if not chapter_history_open:
 		_archive_list_scroll = _action_scroll.scroll_vertical
 		_archive_record_id = ""
@@ -4872,7 +4927,7 @@ func _town_event_key(id: String) -> String:
 func _town_evidence_waiting() -> bool:
 	for id: String in TownQuestScripts.IDS:
 		var stage: String = TownQuestScripts.evidence(id, view).get("stage", "")
-		if stage in TownQuestScripts.STAGES or (id == "MG01" and stage == "field"):
+		if stage in TownQuestScripts.STAGES or (MemoryCopy.supported(id) and stage == "field"):
 			return true
 	return false
 
@@ -4938,6 +4993,8 @@ func _evidence_task_card(id: String, entry: Dictionary) -> void:
 		"collect": hint = "已核实证词 · 取回需 " + TownQuestScripts.cost_text(TownQuestScripts.cost(id, entry))
 		"done": hint = TownQuestScripts.collection_text(entry, id)
 		"field": hint = "已定位旧岗亭 · 可带队调查" if id == "MG01" else "已登记为现场自取"
+	if id == "MG02":
+		hint = _scarf_next_hint(entry)
 	var note := _label(footer, hint, MUTED, 14)
 	note.autowrap_mode = TextServer.AUTOWRAP_OFF
 	note.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -4947,6 +5004,17 @@ func _evidence_task_card(id: String, entry: Dictionary) -> void:
 	_evidence_scene_button(id, stage, footer)
 	if id == "MG01":
 		_label(body, AdoStory.UI["TIP.WHISTLE_SHARED"], MUTED, 16)
+	elif id == "MG02":
+		_label(body, SevStory.UI["TIP.SCARF_SHARED"], MUTED, 16)
+
+
+func _scarf_next_hint(entry: Dictionary) -> String:
+	match entry.stage:
+		"witness": return "请秦姨核实围巾的针脚。"
+		"collect": return "可付 %d 木纤代领，或付同价定位旧织坊。" % int(entry.price)
+		"field": return "旧织坊已经定位，带 %d 份补给前往调查。" % int(entry.field.quote.supply)
+		"done": return "红围巾已进线索册，可在赛芙的记忆中出示。"
+		_: return SevStory.UI["TIP.SCARF_NEXT"]
 
 
 func _evidence_card_row(parent: Container) -> HBoxContainer:
@@ -4959,8 +5027,8 @@ func _evidence_card_row(parent: Container) -> HBoxContainer:
 func _evidence_scene_button(id: String, stage: String, parent: Container) -> void:
 	var index := TownQuestScripts.STAGES.find(stage)
 	var label: String = TownQuestScripts.QUESTS[id].launch[index] if index >= 0 else "回看经过"
-	if id == "MG01" and stage == "field":
-		label = "前往旧岗亭 ▸"
+	if MemoryCopy.supported(id) and stage == "field":
+		label = "前往旧织坊 ▸" if id == "MG02" else "前往旧岗亭 ▸"
 	var entry := _button(label, _town_event_key(id), _open_town_event.bind(id), not client.busy and not client.blocked, parent)
 	_style_town_action(entry, "TownQuick", 14, 32.0)
 	entry.size_flags_horizontal = SIZE_SHRINK_END
@@ -5009,6 +5077,17 @@ func _is_ado_report_receipt(active: Variant) -> bool:
 		and active.get("id", "") in ["fact-ST-201", ADO_CHAPTER_REPORT_RECEIPT]
 
 
+func _is_sev_report_receipt(active: Variant) -> bool:
+	return active is Dictionary and active.get("line_count", 0) == 1 \
+		and active.get("line", {}).get("receipt", false) \
+		and active.get("id", "") in ["fact-ST-202", "fact-ST-202,CH2_COMPLETE"]
+
+
+func _chapter_missing_report(hunt: Dictionary, region: String) -> String:
+	var hint: String = SevStory.UI["CH2.HUD.PROGRESS"] if region == "回声林海" else "还缺断誓堡垒报告。"
+	return hint + ("可到「旧档案」交存。" if hunt.get("report_ready", false) else "")
+
+
 func _ado_first_report_reward(ado: Dictionary) -> String:
 	var next_hint := "还缺回声林海报告完成第二章。"
 	if view.get("sev_hunt", {}).get("reported", false):
@@ -5030,6 +5109,9 @@ func _hunt_report_lines(hunt: Dictionary) -> PackedStringArray:
 		if hunt.id == "MG01" and _ado_first_report_receipt.is_empty():
 			lines.append(ADO_REPORT_COPY["UI.S201.TIP.REPORT_REPLAY"])
 			lines.append(AdoStory.STORY["ST201.REPORT_REPLAY_AWAKEN" if hunt.awakened else "ST201.REPORT_REPLAY_NORMAL"][0])
+		elif hunt.id == "MG02" and _sev_first_report_receipt.is_empty():
+			lines.append(SevStory.UI["TIP.REPORT_REPLAY"])
+			lines.append(SevStory.STORY["ST202.REPORT_REPLAY_AWAKEN" if hunt.awakened else "ST202.REPORT_REPLAY_NORMAL"][0])
 	return lines
 
 
@@ -5049,7 +5131,7 @@ func _hunt_report(hunt: Dictionary) -> void:
 	if hunt.reported:
 		return
 	if hunt.report_ready:
-		var caption := str(ADO_REPORT_COPY["UI.S201.BTN.SUBMIT_REPORT"]) if hunt.id == "MG01" else ("交存" + title)
+		var caption := str(ADO_REPORT_COPY["UI.S201.BTN.SUBMIT_REPORT"]) if hunt.id == "MG01" else (SevStory.UI["BTN.SUBMIT_REPORT"] if hunt.id == "MG02" else "交存" + title)
 		_input_action(caption, "quest", ["report", hunt.id, "CONFIRM"],
 			"交存安全归城的胜利报告\n首交奖励\n" + _hunt_reward(hunt))
 	else:
@@ -5071,17 +5153,21 @@ func _hunt_archive(hunt: Dictionary) -> void:
 	_hunt_report(hunt)
 	_label(actions, "%s · 追忆" % hunt.name, GOLD, 17)
 	var records: Array = hunt.memory_records
-	if hunt.id == "MG01" and _ado_recall_completed:
-		_label(actions, AdoStory.UI["DLG.RECALL_DONE"], GOLD, 17)
-		_ado_passage(actions, AdoStory.STORY["MG01.POST_WIN_AWAKEN"] + AdoStory.STORY["MG01.RECALL_COMPLETE"])
+	if hunt.id == "MG02" and hunt.reported and not hunt.awakened:
+		_label(actions, SevStory.UI["HUD.GOAL_RECALL"], MUTED, 16)
+	if (hunt.id == "MG01" and _ado_recall_completed) or (hunt.id == "MG02" and _sev_recall_completed):
+		_label(actions, MemoryCopy.ui(hunt.id, "DLG.RECALL_DONE"), GOLD, 17)
+		_ado_passage(actions, MemoryCopy.pages(hunt.id + ".POST_WIN_AWAKEN") + MemoryCopy.pages(hunt.id + ".RECALL_COMPLETE"))
 	if hunt.id == "MG01" and not _ado_first_report_receipt.is_empty():
 		_ado_passage(actions, AdoStory.STORY["ST201.REPORT_FIRST_AWAKEN" if hunt.awakened else "ST201.REPORT_FIRST_UNAWAKEN"])
+	if hunt.id == "MG02" and not _sev_first_report_receipt.is_empty():
+		_ado_passage(actions, SevStory.STORY["ST202.REPORT_FIRST_AWAKEN" if hunt.awakened else "ST202.REPORT_FIRST_UNAWAKEN"])
 	if hunt.awakened:
 		_label(actions, "%s已保留记忆" % hunt.name, INK, 16)
 	elif hunt.evidence and not records.is_empty():
 		var first: Dictionary = records[0]
 		var item: String = {"MG01": "铜哨", "MG02": "红围巾"}.get(hunt.id, hunt.item)
-		var caption: String = AdoStory.UI["BTN.RECALL_START"] if hunt.id == "MG01" else "凭%s和证词开始追忆" % item
+		var caption: String = MemoryCopy.ui(hunt.id, "BTN.RECALL_START") if MemoryCopy.supported(hunt.id) else "凭%s和证词开始追忆" % item
 		if first.committed:
 			caption = "继续追忆 · 第 2 段"
 		elif first.skipped:
@@ -5092,11 +5178,13 @@ func _hunt_archive(hunt: Dictionary) -> void:
 		if not hunt.has_item:
 			missing.append(hunt.item)
 		if not hunt.has_testimony:
-			var testimony := {"MG01": "铜哨证词", "MG02": "镇民核实的证词",
+			var testimony := {"MG01": "铜哨证词", "MG02": "秦姨证词",
 				"MG03": "医舍核实的证词", "MG04": "工具保管人核实的证词"}
 			missing.append(testimony[hunt.id])
 		if hunt.id == "MG01" and not missing.is_empty():
 			_label(actions, ADO_REPORT_COPY["UI.S201.ERR.RECALL_MISSING"] % "与".join(missing), MUTED, 16)
+		elif hunt.id == "MG02":
+			_label(actions, SevStory.UI["ERR.RECALL_MISSING"].format({"missing": "和".join(missing)}), MUTED, 16)
 		else:
 			_label(actions, "追忆尚缺" + "、".join(missing) + "。", MUTED, 16)
 	if records.any(func(record: Dictionary) -> bool: return record.committed):
@@ -5106,6 +5194,9 @@ func _hunt_archive(hunt: Dictionary) -> void:
 func _toggle_remembrance_history(general_id: String) -> void:
 	_ado_first_report_receipt = ""
 	_ado_recall_completed = false
+	_sev_first_report_receipt = ""
+	_sev_recall_completed = false
+	_chapter_completion_story = ""
 	remembrance_history_open = not remembrance_history_open
 	remembrance_history_general = general_id
 	_memory_reply = ""
@@ -5963,9 +6054,11 @@ func _expedition_actions() -> void:
 			locked.tooltip_text = "请先在「旧档案」交存首章档案，再开启断誓堡垒讨伐。"
 		for hunt in hunts:
 			if not hunt.defeated:
-				_input_action(AdoStory.UI["BTN.HUNT_MG01"] if hunt.id == "MG01" else "选定%s讨伐" % hunt.name, "challenge", [hunt.id])
+				_input_action(MemoryCopy.ui(hunt.id, "BTN.HUNT_" + str(hunt.id)) if MemoryCopy.supported(hunt.id) else "选定%s讨伐" % hunt.name, "challenge", [hunt.id])
 	else:
 		_label(actions, "讨伐%s · %s" % [selected.name, " → ".join(selected.route)], INK, 18)
+		if selected.id == "MG02":
+			_label(actions, SevStory.UI["HUD.GOAL_UNLOCKED"], MUTED, 16)
 		if selected.has("evidence") and not selected.evidence:
 			var item := "铜哨" if selected.id == "MG01" else "红围巾"
 			_label(actions, "可出征。带上旧档案的%s与证词，可在战中出示。" % item, MUTED, 16)
@@ -5979,6 +6072,8 @@ func _expedition_actions() -> void:
 	var departure := "前往%s，消耗 %d 份仓库补给。" % [route, cost]
 	if selected.get("id") == "MG01":
 		departure = AdoStory.UI["DLG.HUNT_DEPART"] % cost
+	elif selected.get("id") == "MG02":
+		departure = SevStory.UI["DLG.HUNT_DEPART"].format({"supply": cost})
 	if letters.has("departure_matches"):
 		if letters.departure_matches:
 			departure += "\n本趟登记回信委托，接应点在%s。" % letters.target
@@ -6164,18 +6259,19 @@ func _ado_passage(parent: Container, pages: PackedStringArray) -> void:
 
 func _ado_memory_actions(memory: Dictionary) -> void:
 	var card := MemoryPauseCard.new()
-	card.name = &"AdoMemoryPause"
+	var id: String = memory.general_id
+	card.name = &"SevMemoryPause" if id == "MG02" else &"AdoMemoryPause"
 	actions.add_child(card)
-	card.present(memory, view.get("actors", []), ADO_HUD_PORTRAIT)
+	card.present(memory, view.get("actors", []), ADO_HUD_PORTRAIT if id == "MG01" else null)
 	var first: bool = memory.choice == "evidence"
-	var primary_text: String = AdoStory.UI["BTN.W1_SHOW" if first else "BTN.W2_CONFIRM"]
+	var primary_text := MemoryCopy.ui(id, "BTN.W1_SHOW" if first else "BTN.W2_CONFIRM")
 	var primary := _input_action(primary_text, "memory", [memory.choice, memory.id], "", memory.enabled, card.choices)
 	if memory.enabled:
 		primary.theme_type_variation = &"FieldPrimary"
 	else:
 		primary.focus_mode = Control.FOCUS_NONE
 		primary.tooltip_text = "前段已跳过，当前不可确认；请先跳过，战后可在「旧档案」追忆补做。"
-	var skip := _input_action(AdoStory.UI["BTN.W1_SKIP" if first else "BTN.W2_SKIP"], "memory", ["skip", memory.id], "", true, card.choices)
+	var skip := _input_action(MemoryCopy.ui(id, "BTN.W1_SKIP" if first else "BTN.W2_SKIP"), "memory", ["skip", memory.id], "", true, card.choices)
 	skip.tooltip_text = "跳过将按普通击败结算，战后可在「旧档案」经追忆补唤醒。"
 	for button: Button in [primary, skip]:
 		button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -6186,12 +6282,13 @@ func _memory_actions(memory: Dictionary, command: String) -> void:
 	var recall := command == "remember"
 	_label(actions, "%s · %s" % [memory.general, "追忆" if recall else "战斗暂停"], GOLD, 24)
 	_label(actions, "第 %d / 2 段" % int(memory.number), MUTED, 16)
-	if memory.enabled and recall and memory.general_id == "MG01":
+	var id: String = memory.general_id
+	if memory.enabled and recall and MemoryCopy.supported(id):
 		var first: bool = memory.choice == "evidence"
-		var pages: Array = AdoStory.STORY["MG01.RECALL_INTRO"].duplicate() if first else []
-		pages.append(AdoStory.STORY["MG01.W1_70" if first else "MG01.W2_35"][0])
+		var pages: Array = MemoryCopy.pages(id + ".RECALL_INTRO").duplicate() if first else []
+		pages.append(MemoryCopy.pages(id + (".W1_70" if first else ".W2_35"))[0])
 		_ado_passage(actions, pages)
-		_input_action(AdoStory.UI["BTN.W1_SHOW" if first else "BTN.W2_CONFIRM"], command, [memory.choice, memory.id])
+		_input_action(MemoryCopy.ui(id, "BTN.W1_SHOW" if first else "BTN.W2_CONFIRM"), command, [memory.choice, memory.id])
 	elif memory.enabled:
 		var lead: Dictionary = memory.lead
 		var choice := "出示%s与证词" % memory.item
@@ -6212,25 +6309,28 @@ func _settlement_actions() -> void:
 	var scouting_delivered: bool = scouting.get("delivered_here", false)
 	var settlement: Dictionary = view.get("settlement", {})
 	var tutorial_result := str(settlement.get("result", "")) if not scouting.is_empty() else ""
-	var recovery: Dictionary = view.get("whistle_recovery", {})
-	var ado: Dictionary = view.get("hunt", {})
+	var recovery: Dictionary = view.get("original_investigation", {})
+	var expedition_id: String = view.get("memory_expedition", "")
 	var heading := "侦路调查已交付" if scouting_delivered else "远征结算"
 	if tutorial_result == "SAFE_RETURN":
 		heading = ChapterCopy.text("UI.S06.TTL.RETURN_SAFE", [int(view.day)])
 	elif tutorial_result == "DEFEAT":
 		heading = ChapterCopy.text("UI.S06.TTL.RETURN_DEFEAT")
 	if not recovery.is_empty():
-		heading = "旧岗亭 · 调查结算"
+		heading = recovery.site_name + " · 调查结算"
 	_label(actions, heading, GOLD, 24)
 	if not recovery.is_empty():
-		var outcome := "胜利归城。裂口铜哨已登记，原柜已空。" if recovery.recovered else "未能取回铜哨。原物仍在旧岗亭，回暮汀可重试，无需再付定位费。"
+		var item: String = TownQuestScripts.QUESTS[recovery.target].item
+		var outcome := "胜利归城。%s已登记，原柜已空。" % item if recovery.recovered else "未能取回%s。原物仍在%s，回暮汀可重试，无需再付定位费。" % [item.trim_prefix("裂口"), recovery.site_name]
 		_label(actions, "第 %d 日结算 · 本次消耗 %d 份补给\n%s" % [int(recovery.settles_on), int(recovery.supply_paid), outcome], INK, 17)
-	if view.get("ado_expedition", false):
-		if ado.get("report_this_return", false):
-			_ado_passage(actions, AdoStory.STORY["ST201.RETURN_WIN_AWAKEN" if ado.awakened else "ST201.RETURN_WIN_UNAWAKEN"])
+	if not expedition_id.is_empty():
+		var expedition := _hunt_by_id(expedition_id)
+		var stage := MemoryCopy.stage(expedition_id)
+		if expedition.get("report_this_return", false):
+			_ado_passage(actions, MemoryCopy.pages(stage + (".RETURN_WIN_AWAKEN" if expedition.awakened else ".RETURN_WIN_UNAWAKEN")))
 		else:
-			_label(actions, AdoStory.UI["HUD.RETURN_FAIL"], GOLD, 17)
-			_ado_passage(actions, AdoStory.STORY["ST201.RETURN_ABORT"])
+			_label(actions, MemoryCopy.ui(expedition_id, "HUD.RETURN_FAIL"), GOLD, 17)
+			_ado_passage(actions, MemoryCopy.pages(stage + ".RETURN_ABORT"))
 	_summary()
 	for case: Dictionary in view.get("protection_cases", {}).get("reports", []):
 		_protection_report(case)
@@ -6243,6 +6343,8 @@ func _settlement_actions() -> void:
 			var reminder := "。" if hunt.awakened else "；若旧忆未明，日后可补追忆。"
 			prompt = copy.details % reminder
 			tooltip = copy.short
+		elif hunt.id == "MG02":
+			prompt = SevStory.UI["HUD.RETURN_WIN"]
 		_label(actions, prompt, INK, 17)
 		var archive := _input_action("返回暮汀旧档案", "town", [])
 		archive.tooltip_text = tooltip
@@ -6928,21 +7030,22 @@ func _update_combat_actions(snapshot: Dictionary) -> void:
 	var target: Dictionary = view.get("rescue", {}).get("target", {})
 	var finale: Dictionary = view.get("finale", {})
 	_battle_heading.text = "战报" if _battle_log_open else ("转运点救援" if not target.is_empty() else "")
-	if not _battle_log_open and view.get("whistle_recovery", {}).get("state") == "battle":
-		_battle_heading.text = "%s · %s调查" % [view.whistle_recovery.region_name, view.whistle_recovery.site_name]
+	if not _battle_log_open and view.get("original_investigation", {}).get("state") == "battle":
+		_battle_heading.text = "%s · %s调查" % [view.original_investigation.region_name, view.original_investigation.site_name]
 	if not _battle_log_open and not finale.is_empty():
 		_battle_heading.text = _finale_battle_title(finale.stage)
 	var pages := PackedStringArray()
-	if not _battle_log_open and view.get("region") == "RG02" and int(snapshot.tick) == 0 \
+	if not _battle_log_open and view.get("region") in ["RG02", "RG03"] and int(snapshot.tick) == 0 \
 			and not snapshot.actors.any(func(actor: Dictionary) -> bool:
 				return actor.side == "player" and actor.hp > 0 and not str(actor.kind).begins_with("PET-")):
-		pages.append(AdoStory.FORTRESS_AMBIENCE)
-	if not _battle_log_open and snapshot.encounter == "BATTLE-MG01":
+		pages.append(SevStory.FOREST_AMBIENCE if view.region == "RG03" else AdoStory.FORTRESS_AMBIENCE)
+	var general := str(snapshot.encounter).trim_prefix("BATTLE-")
+	if not _battle_log_open and MemoryCopy.supported(general):
 		if int(snapshot.tick) == 0:
-			pages.append_array(PackedStringArray(AdoStory.STORY["MG01.TAUNT_START"]))
+			pages.append_array(PackedStringArray(MemoryCopy.pages(general + ".TAUNT_START")))
 		for note: Dictionary in snapshot.events:
-			if note.type == "boss_memory_unavailable" and note.get("boss") == "MG01":
-				pages.append(AdoStory.UI["TIP.WINDOW_LOCKED"])
+			if note.type == "boss_memory_unavailable" and note.get("boss") == general:
+				pages.append(MemoryCopy.ui(general, "TIP.WINDOW_LOCKED"))
 
 	_ado_combat_story.present(pages, settings["大字"])
 	command_buttons["flee CONFIRM"].visible = finale.is_empty()
@@ -7197,11 +7300,12 @@ func _finished_battle(snapshot: Dictionary, compact := false) -> void:
 			allies += 1
 			if float(actor.hp) > 0:
 				standing += 1
-	if snapshot.encounter == "BATTLE-MG01" and snapshot.result == "VICTORY" and view.get("ado_expedition", false):
-		var awake: bool = view.get("hunt", {}).get("awakened", false)
+	var id: String = view.get("memory_expedition", "")
+	if not id.is_empty() and snapshot.encounter == "BATTLE-" + id and snapshot.result == "VICTORY":
+		var awake: bool = _hunt_by_id(id).get("awakened", false)
 		if not awake:
-			_label(actions, AdoStory.UI["HUD.DEFEAT_NO_AWAKEN"], GOLD, 17)
-		_ado_passage(actions, AdoStory.STORY["MG01.POST_WIN_AWAKEN" if awake else "MG01.POST_WIN_NORMAL"])
+			_label(actions, MemoryCopy.ui(id, "HUD.DEFEAT_NO_AWAKEN"), GOLD, 17)
+		_ado_passage(actions, MemoryCopy.pages(id + (".POST_WIN_AWAKEN" if awake else ".POST_WIN_NORMAL")))
 	var title := "最近一战 · %s · %d 拍" % [result, int(snapshot.tick)]
 	var status := "我方站立 %d/%d" % [standing, allies]
 	if compact:
@@ -7257,11 +7361,13 @@ func _combat_log(snapshot: Dictionary) -> Array[Dictionary]:
 			"boss_phase":
 				if snapshot.encounter == "BATTLE-MG01":
 					detail = "守誓将换阵：防线压迫升级（70%）" if int(event.phase) == 2 else "守誓将死守：全线强攻将至（35%）"
+				elif snapshot.encounter == "BATTLE-MG02":
+					detail = MemoryCopy.phase_notice("MG02", int(event.phase))
 				else:
 					detail = "%s 进入第 %d 阶段" % [actor, int(event.phase)]
 			"boss_private_shield":
 				detail = "%s 获得 %s 护盾" % [actor, str(event.amount).trim_suffix(".0")]
-				if event.get("move") == "MG01-B":
+				if event.get("move") in ["MG01-B", "MG02-C"]:
 					detail += "（持续 %d 拍）" % (int(event.expires) - int(event.tick) + 1)
 			"private_shield":
 				detail = "%s 架刀获得 %d 点自身护盾，持续至第 %d 拍" % [actor, int(event.amount), int(event.expires)]
@@ -7288,8 +7394,8 @@ func _combat_log(snapshot: Dictionary) -> Array[Dictionary]:
 				detail = "%s 的钉脚弩限制 %s 第 %d 拍移动" % [
 					actor, _combatant_name(event.target), int(event.until)]
 			"boss_memory_unavailable":
-				if event.get("boss") == "MG01":
-					detail = AdoStory.UI["TIP.WINDOW_LOCKED"]
+				if MemoryCopy.supported(event.get("boss", "")):
+					detail = MemoryCopy.ui(event.boss, "TIP.WINDOW_LOCKED")
 			"boss_memory_choice":
 				detail = "已记录%s的记忆选择" % _hunt_by_id(event.get("boss", "")).get("name", "首领")
 			"hit":

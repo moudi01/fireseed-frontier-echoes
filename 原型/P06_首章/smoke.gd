@@ -8,6 +8,7 @@ const UI_CHECKS := {
 	"town-drawers": "res://smoke_town_drawer_checks.gd",
 	"whistle-investigation": "res://smoke_whistle_investigation.gd",
 	"ado-windows": "res://smoke_ado_windows.gd",
+	"sev-windows": "res://smoke_sev_windows.gd",
 	"finale-b-endings": "res://smoke_finale_b_checks.gd",
 }
 const FORTRESS_ART_LABELS := {"B1": "watch", "B2": "flank", "G": "keep", "L": "trench"}
@@ -1882,7 +1883,7 @@ func _sev_route() -> void:
 
 func _check_sev_window(command: String, id: String) -> bool:
 	var memory: Dictionary = app.view.town_memory if command == "remember" else app.view.battle_memory
-	var heading: String = app.view.sev_hunt.name + " · " + ("追忆" if command == "remember" else "战斗暂停")
+	var heading: String = app.view.sev_hunt.name + (" · 追忆" if command == "remember" else "的记忆")
 	if memory.get("id") != id or memory.get("general_id") != "MG02" or not _panel_has(heading):
 		failure = "The projected memory did not belong to Sev"
 		return false
@@ -1911,8 +1912,9 @@ func _check_sev_awakened() -> bool:
 		if not record.committed or record.lines.size() != 2:
 			failure = "An uncommitted or incomplete memory appeared in the transcript"
 			return false
-		for line: Dictionary in record.lines:
-			if not _panel_has(line.text):
+		var key := "MG02.W1_70" if records.find(record) == 0 else "MG02.W2_35"
+		for line: String in app.SevStory.STORY[key]:
+			if not _panel_has(line):
 				failure = "A committed line was missing from Sev's transcript"
 				return false
 	await _capture("sev-remembrance-transcript")

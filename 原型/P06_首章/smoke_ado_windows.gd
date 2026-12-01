@@ -1,5 +1,7 @@
 extends RefCounted
 
+const Copy := preload("res://memory_copy.gd")
+const Sev := preload("res://sev_story.gd")
 const Story := preload("res://ado_story.gd")
 
 
@@ -115,7 +117,7 @@ static func _archive(smoke) -> bool:
 	return await smoke._click_town_shortcut("commission")
 
 
-static func _window(smoke, number: int, enabled: bool) -> bool:
+static func _window(smoke, number: int, enabled: bool, id := "MG01") -> bool:
 	var app: Control = smoke.app
 	var memory: Dictionary = app.view.get("battle_memory", {})
 	if int(memory.get("number", 0)) != number or bool(memory.get("enabled", false)) != enabled:
@@ -123,9 +125,9 @@ static func _window(smoke, number: int, enabled: bool) -> bool:
 	var button: Button = app.command_buttons.get("memory %s %s" % [memory.choice, memory.id])
 	var skip: Button = app.command_buttons.get("memory skip " + str(memory.id))
 	if button == null or skip == null or button.disabled == enabled or skip.disabled \
-			or button.text != Story.UI["BTN.W1_SHOW" if number == 1 else "BTN.W2_CONFIRM"]:
+			or button.text != Copy.ui(id, "BTN.W1_SHOW" if number == 1 else "BTN.W2_CONFIRM"):
 		return _fail(smoke, "The short confirm and skip controls did not reflect eligibility")
-	var card: Control = app.actions.get_node_or_null("AdoMemoryPause")
+	var card: Control = app.actions.get_node_or_null("SevMemoryPause" if id == "MG02" else "AdoMemoryPause")
 	if card == null or not card.is_visible_in_tree():
 		return _fail(smoke, "The memory card was not visible")
 	await smoke.get_tree().process_frame
@@ -170,7 +172,7 @@ static func _double(smoke, confirm: bool) -> bool:
 	return true
 
 
-static func _fight(smoke, path: String) -> bool:
+static func _fight(smoke, path: String, id := "MG01") -> bool:
 	var app: Control = smoke.app
 	if app.view.phase == "EXPLORE":
 		if not await smoke._command("fight"):
@@ -186,53 +188,55 @@ static func _fight(smoke, path: String) -> bool:
 			break
 		for intent: Dictionary in app.model.get("danger", {}).get("actions", []):
 			var move_id := str(intent.get("move_id", ""))
-			if move_id in app.ADO_MOVE_NAMES and not warnings.has(move_id):
+			if move_id.begins_with(id + "-") and not warnings.has(move_id):
 				warnings[move_id] = app.warning.text
 		if app._chapter_goal.visible:
 			thresholds[app._chapter_goal.text] = app.view.battle_view.tick
 		var memory: Dictionary = app.view.get("battle_memory", {})
 		for note: Dictionary in app.view.battle_view.events:
-			if note.type == "boss_memory_unavailable" and note.get("boss") == "MG01":
-				var wanted: String = Story.UI["HUD.PHASE_SHIFT"] % (70 if note.window == "MG01-W1" else 35)
-				if app._chapter_goal.text != wanted or app._ado_combat_story._body.text != Story.UI["TIP.WINDOW_LOCKED"] \
+			if note.type == "boss_memory_unavailable" and note.get("boss") == id:
+				var wanted := Copy.phase_notice(id, 2 if str(note.window).ends_with("-W1") else 3)
+				if app._chapter_goal.text != wanted or app._ado_combat_story._body.text != Copy.ui(id, "TIP.WINDOW_LOCKED") \
 						or not app._chapter_goal.is_visible_in_tree() or not app._ado_combat_story._body.is_visible_in_tree():
 					return _fail(smoke, "The same tick did not visibly show both its phase and missing evidence")
 				await smoke._capture("missing-" + str(note.window))
 		if not memory.is_empty():
 			windows += 1
 			var enabled := path == "eligible" or windows == 1
-			if path == "unqualified" or not await _window(smoke, windows, enabled):
+			if path == "unqualified" or not await _window(smoke, windows, enabled, id):
 				return _fail(smoke, "Unexpected combat memory order or eligibility")
 			var choice := str(memory.choice) if path == "eligible" else "skip"
 			if not await smoke._command("memory %s %s" % [choice, memory.id]):
 				return false
 		else:
-			if smoke._panel_has(Story.UI["TIP.WINDOW_LOCKED"]):
+			if smoke._panel_has(Copy.ui(id, "TIP.WINDOW_LOCKED")):
 				unavailable = true
 			if not await smoke._command("step"):
 				return false
-	if not app.view.hunt.defeated or app.view.hunt.awakened != (path == "eligible") \
+	var hunt: Dictionary = app._hunt_by_id(id)
+	if not hunt.defeated or hunt.awakened != (path == "eligible") \
 			or windows != (0 if path == "unqualified" else 2) or (path == "unqualified" and not unavailable):
 		return _fail(smoke, "Victory, awakening, or ineligible-window feedback disagreed with the choices")
 	smoke.side_checks["ordinary_windows"] = windows
 	smoke.side_checks["saw_unavailable"] = unavailable
 	smoke.side_checks["warnings"] = warnings
 	smoke.side_checks["phase_banners"] = thresholds
-	if not await _field_story(smoke, "MG01.POST_WIN_AWAKEN" if path == "eligible" else "MG01.POST_WIN_NORMAL"):
+	if not await _field_story(smoke, id + (".POST_WIN_AWAKEN" if path == "eligible" else ".POST_WIN_NORMAL")):
 		return false
 	app._explore_auto_narrative_enabled = false
 	if not await smoke._commands(["move X", "return CONFIRM"]):
 		return false
-	var returned: String = "ST201.RETURN_WIN_AWAKEN" if path == "eligible" else "ST201.RETURN_WIN_UNAWAKEN"
-	if not smoke._panel_has(Story.STORY[returned][0]) or not await smoke._command("town") or not await _archive(smoke):
+	var returned := Copy.stage(id) + (".RETURN_WIN_AWAKEN" if path == "eligible" else ".RETURN_WIN_UNAWAKEN")
+	if not smoke._panel_has(Copy.pages(returned)[0]) or not await smoke._command("town") or not await _archive(smoke):
 		return _fail(smoke, "The successful return lost the completed fight or its archive destination")
 	var seals: int = app.view.chapter.seals
-	var books: int = app.view.hunt.report_book.count
-	if not await smoke._command("quest report MG01 CONFIRM"):
+	var books: int = app._hunt_by_id(id).report_book.count
+	if not await smoke._command("quest report %s CONFIRM" % id):
 		return false
-	var first: String = "ST201.REPORT_FIRST_AWAKEN" if path == "eligible" else "ST201.REPORT_FIRST_UNAWAKEN"
-	if int(app.view.chapter.seals) != seals + 1 or int(app.view.hunt.report_book.count) != books + 1 \
-			or not smoke._panel_has(Story.STORY[first][0]) or smoke._panel_has(app.ADO_REPORT_COPY["UI.S201.TIP.REPORT_REPLAY"]):
+	var first := Copy.stage(id) + (".REPORT_FIRST_AWAKEN" if path == "eligible" else ".REPORT_FIRST_UNAWAKEN")
+	var replay: String = Sev.UI["TIP.REPORT_REPLAY"] if id == "MG02" else app.ADO_REPORT_COPY["UI.S201.TIP.REPORT_REPLAY"]
+	if int(app.view.chapter.seals) != seals + 1 or int(app._hunt_by_id(id).report_book.count) != books + 1 \
+			or not smoke._panel_has(Copy.pages(first)[0]) or smoke._panel_has(replay):
 		return _fail(smoke, "The first report did not show its own outcome and award exactly one book and seal")
 	await smoke._capture("first-archive-delivery")
 	return true
@@ -240,10 +244,11 @@ static func _fight(smoke, path: String) -> bool:
 
 static func _field_story(smoke, key: String) -> bool:
 	var app: Control = smoke.app
-	if not await smoke._wait_until(func(): return app._explore_event_active() and app._explore_event_scene.title == "断誓堡垒讨伐", 12000):
+	var title := "回声林海讨伐" if Sev.STORY.has(key) else "断誓堡垒讨伐"
+	if not await smoke._wait_until(func(): return app._explore_event_active() and app._explore_event_scene.title == title, 12000):
 		return _fail(smoke, "Missing exploration dialogue: " + key)
 	var lines: Array = app._explore_event_scene.lines
-	if lines.map(func(line: Dictionary): return line.text) != Story.STORY[key]:
+	if lines.map(func(line: Dictionary): return line.text) != Copy.pages(key):
 		return _fail(smoke, "Unexpected exploration dialogue for " + key)
 	var version: int = app.client.frame.state_version
 	await smoke._capture(key.to_lower())

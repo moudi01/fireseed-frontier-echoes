@@ -1,6 +1,6 @@
 extends VBoxContainer
 
-const AdoStory := preload("res://ado_story.gd")
+const MemoryCopy := preload("res://memory_copy.gd")
 const INK := Color("e9dbc0")
 const MUTED := Color("c2ae91")
 const GOLD := Color("e7bd75")
@@ -20,7 +20,7 @@ func present(memory: Dictionary, actors: Array, portrait: Texture2D) -> void:
 	for actor: Dictionary in actors:
 		if actor.side == "player":
 			allies.append(actor)
-		elif actor.kind == "MG01":
+		elif actor.kind == memory.general_id:
 			boss = actor
 	if not boss.is_empty():
 		_boss_status(boss, portrait)
@@ -29,11 +29,11 @@ func present(memory: Dictionary, actors: Array, portrait: Texture2D) -> void:
 	var story := _section("Story", "30271e", "6b533b")
 	if memory.enabled:
 		var first: bool = memory.number == 1
-		_passage(story, AdoStory.UI["DLG.W1_PROMPT" if first else "DLG.W2_PROMPT"], MUTED, 16)
-		_passage(story, AdoStory.STORY["MG01.W1_70" if first else "MG01.W2_35"][0], INK, 19)
+		_passage(story, MemoryCopy.ui(memory.general_id, "DLG.W1_PROMPT" if first else "DLG.W2_PROMPT"), MUTED, 16)
+		_passage(story, MemoryCopy.pages(memory.general_id + (".W1_70" if first else ".W2_35"))[0], INK, 19)
 	else:
 		_label(story, "保留记忆尚未解锁", GOLD, 17)
-		_passage(story, "战斗已暂停。本场前段已跳过出示铜哨，当前无法直接确认，请先跳过并在战后经「旧档案」追忆补做。", INK, 16)
+		_passage(story, "前段没有出示红围巾。本场只能跳过，战后可去「旧档案」补做追忆。" if memory.general_id == "MG02" else "战斗已暂停。本场前段已跳过出示铜哨，当前无法直接确认，请先跳过并在战后经「旧档案」追忆补做。", INK, 16)
 
 	choices = VBoxContainer.new()
 	choices.name = &"Choices"
@@ -46,6 +46,13 @@ func _boss_status(boss: Dictionary, portrait: Texture2D) -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	status.add_child(row)
+	if portrait != null:
+		_add_portrait(row, portrait)
+
+	_build_boss_details(row, boss)
+
+
+func _add_portrait(row: HBoxContainer, portrait: Texture2D) -> void:
 	var image := TextureRect.new()
 	# The HUD banner leaves the left side empty for text and places Ado at the right.
 	var crop := AtlasTexture.new()
@@ -61,6 +68,8 @@ func _boss_status(boss: Dictionary, portrait: Texture2D) -> void:
 	image.mouse_filter = MOUSE_FILTER_IGNORE
 	row.add_child(image)
 
+
+func _build_boss_details(row: HBoxContainer, boss: Dictionary) -> void:
 	var details := VBoxContainer.new()
 	details.size_flags_horizontal = SIZE_EXPAND_FILL
 	details.size_flags_vertical = SIZE_SHRINK_CENTER
