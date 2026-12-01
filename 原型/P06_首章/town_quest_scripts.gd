@@ -158,7 +158,6 @@ static func build_scene(quest_id: String, stage: String, view: Dictionary, repla
 		choices.append(_choice(label, "quest", args, true, hint))
 		if quest_id == "MG01" and stage == "collect":
 			choices[0].label = AdoStory.UI["BTN.WHISTLE_CLAIM"] % int(entry.price) + " · 城镇代领"
-			lines.append(_line("暮汀 · 修钟匠铺", "沈砚", AdoStory.UI["TIP.WHISTLE_SHARED"]))
 			var field: Dictionary = entry.field
 			lines.append(_line("暮汀 · 修钟匠铺", "修钟匠", field.statement + "\n" + _investigation_quote(field.quote)))
 			choices.append(_choice("现场自取 · 付 %s 锁定旧岗亭" % cost_text(cost(quest_id, entry)), "clue",
