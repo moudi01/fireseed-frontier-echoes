@@ -32,6 +32,41 @@ static func run(smoke) -> bool:
 		smoke.failure = "The plaza guide glow missed its suggested building: " + guide
 		return false
 	var frame: Dictionary = app.client.frame.duplicate(true)
+	# Mouse preview must give the glow back to the current keyboard selection.
+	var focused: Variant = board._town_buttons.find_key(app.get_viewport().gui_get_focus_owner())
+	if focused == null or focused == "muster":
+		smoke.failure = "Expected a separate keyboard-selected landmark before previewing muster"
+		return false
+	smoke._mouse_motion(smoke._button_point(board._town_buttons.muster), Vector2.ZERO, false)
+	Input.flush_buffered_events()
+	await smoke.get_tree().process_frame
+	if not _glow_on(board, "muster", "hover_bounds") or not _glow_on(board, guide, "guide_bounds"):
+		smoke.failure = "Hovering muster did not preserve the independent plaza guide and preview"
+		return false
+	smoke._mouse_motion(Vector2(4, 4), Vector2.ZERO, false)
+	Input.flush_buffered_events()
+	await smoke.get_tree().process_frame
+	if not board._town_buttons[focused].has_focus() or not _glow_on(board, focused, "hover_bounds"):
+		smoke.failure = "Leaving a hovered building did not restore the keyboard landmark"
+		return false
+	var keyboard_landmarks := []
+	for step in 48:
+		smoke._key(KEY_TAB, true)
+		smoke._key(KEY_TAB, false)
+		await smoke.get_tree().process_frame
+		var key: Variant = board._town_buttons.find_key(app.get_viewport().gui_get_focus_owner())
+		if key == null:
+			continue
+		if not _glow_on(board, key, "hover_bounds"):
+			smoke.failure = "Keyboard focus and landmark glow disagreed for " + str(key)
+			return false
+		if key not in keyboard_landmarks:
+			keyboard_landmarks.append(key)
+		if keyboard_landmarks.size() >= 2 and key == focused:
+			break
+	if keyboard_landmarks.size() < 2 or not board._town_buttons[focused].has_focus() or app.client.frame != frame:
+		smoke.failure = "Keyboard traversal did not return to its initial landmark without changing the campaign"
+		return false
 	var tabs := ["roster", "supplies", "commission"]
 	var controls := ["tutorial start", "buy_supply 1", "commission-muster"]
 	var hover_before_selection := {}
@@ -76,7 +111,7 @@ static func run(smoke) -> bool:
 			return false
 	smoke.side_checks["town_drawers"] = {"first_visit_guided": true, "guide_building": guide,
 		"selected_buildings": buildings, "hover_before_selection": hover_before_selection,
-		"drawer_tabs": tabs, "version": frame.state_version}
+		"drawer_tabs": tabs, "version": frame.state_version, "restored_keyboard_glow": focused, "keyboard_landmarks": keyboard_landmarks}
 	# Finish checking the other buildings even if one retained the old keyboard highlight.
 	for id in buildings:
 		var observed: Dictionary = hover_before_selection[id]

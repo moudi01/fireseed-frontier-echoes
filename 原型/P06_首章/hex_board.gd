@@ -1498,6 +1498,7 @@ func _update_town_glow() -> void:
 		_town_glow.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	var guide := Vector4.ZERO
 	var hovered := Vector4.ZERO
+	var focused := Vector4.ZERO
 	for id: String in _town_shortcuts:
 		var button: TownMark = _town_buttons[id]
 		if not button.visible or button.disabled or not _town_shortcuts[id].get("locked", "").is_empty():
@@ -1509,8 +1510,12 @@ func _update_town_glow() -> void:
 		var bounds := Vector4(center.x, center.y, half.x, half.y)
 		if _town_shortcuts[id].get("guide", false):
 			guide = bounds
-		if button.is_hovered() or button.has_focus():
+		if button.is_hovered():
 			hovered = bounds
+		if button.has_focus():
+			focused = bounds
+	if hovered == Vector4.ZERO:
+		hovered = focused
 	_town_glow.visible = guide != Vector4.ZERO or hovered != Vector4.ZERO
 	_town_glow.material.set_shader_parameter("guide_bounds", guide)
 	_town_glow.material.set_shader_parameter("hover_bounds", hovered)
