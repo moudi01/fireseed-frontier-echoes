@@ -56,7 +56,7 @@ func start(root: Control, scenario: String) -> void:
 	app = root
 	mode = scenario
 	if mode == "chapter":
-		app.client.refreshed.connect(_observe_chapter_downs)
+		app.client.refreshed.connect(_observe_chapter_models)
 	# The existing rule fixtures intentionally exercise optional town actions out of order.
 	# The onboarding fixture exercises the same input lock as a player session.
 	if mode not in ["town-onboarding", "town-drawers"]:
@@ -496,16 +496,23 @@ func _commands(keys: Array) -> bool:
 	return true
 
 
-func _observe_chapter_downs(receipt: Dictionary) -> void:
+func _observe_chapter_models(receipt: Dictionary) -> void:
 	var battle: Variant = app.view.get("battle_view")
 	if not battle is Dictionary or battle.encounter not in ["INTRO-EN01", "TUT01-ROOT"]:
 		return
 	print("P06 chapter receipt version=%d" % int(receipt.state_version))
+	var mimics: Array = battle.actors.filter(func(actor: Dictionary): return actor.kind == "EN01")
+	if app.view.phase == "BATTLE":
+		var rosters: Dictionary = side_checks.get_or_add("mimic_rosters", {})
+		var counts: Dictionary = rosters.get_or_add(battle.encounter, {"published": 0, "visible": 0})
+		counts.published = maxi(counts.published, mimics.size())
+		if not app.board.stage.window_hidden:
+			counts.visible = maxi(counts.visible, mimics.size())
 	var downs: Dictionary = side_checks.get_or_add("mimic_down_receipts", {})
 	for event: Dictionary in battle.events:
 		if event.type != "down" or downs.has(event.event_id):
 			continue
-		if not battle.actors.any(func(actor: Dictionary): return actor.id == event.actor and actor.kind == "EN01"):
+		if not mimics.any(func(actor: Dictionary): return actor.id == event.actor):
 			continue
 		downs[event.event_id] = {"version": receipt.state_version, "actor": event.actor, "tick": event.tick,
 			"hidden": app.board.stage.window_hidden, "focused": get_window().has_focus(),
@@ -5849,8 +5856,13 @@ func _run() -> void:
 					var downs: Array = side_checks.get("mimic_down_receipts", {}).values()
 					var visible_downs := downs.filter(func(row): return not row.hidden)
 					side_checks["mimic_downs_played"] = evidence.mimic_downs
+					var rosters: Dictionary = side_checks.get("mimic_rosters", {})
+					var intro: Dictionary = rosters.get("INTRO-EN01", {})
+					var root_fight: Dictionary = rosters.get("TUT01-ROOT", {})
+					var visible_peak := maxi(intro.get("visible", 0), root_fight.get("visible", 0))
 					if app.board.show_models and (
-						evidence.mimic_peak != 2 or evidence.mimic_releases < 1
+						intro.get("published") != 1 or root_fight.get("published") != 2
+						or evidence.mimic_peak < visible_peak or evidence.mimic_peak > 2 or evidence.mimic_releases < 1
 						or downs.size() != 3 or evidence.mimic_downs != visible_downs.size() or not evidence.field_props.has_all(gray_oak_props)
 					):
 						failure = "Gray Oak battlefield or landmark placement was incomplete"
