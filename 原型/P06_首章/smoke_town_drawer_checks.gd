@@ -2,6 +2,9 @@ extends RefCounted
 
 
 static func run(smoke) -> bool:
+	if DisplayServer.get_name() == "headless":
+		smoke.failure = "town-drawers requires a game window for mouse hover and 3D landmark glow checks. Run without --headless."
+		return false
 	var app = smoke.app
 	if not app._town_guide_enabled or not app._town_guide_applies():
 		smoke.failure = "Town drawers need the first visit of a fresh campaign with its guide enabled"
