@@ -1,5 +1,6 @@
 extends VBoxContainer
 
+const AdoStory := preload("res://ado_story.gd")
 const INK := Color("e9dbc0")
 const MUTED := Color("c2ae91")
 const GOLD := Color("e7bd75")
@@ -25,11 +26,12 @@ func present(memory: Dictionary, actors: Array, portrait: Texture2D) -> void:
 
 	var story := _section("Story", "30271e", "6b533b")
 	if memory.enabled:
-		_label(story, memory.lead.speaker, GOLD, 16)
-		_label(story, memory.lead.text, INK, 19)
+		var first: bool = memory.number == 1
+		_label(story, AdoStory.UI["DLG.W1_PROMPT" if first else "DLG.W2_PROMPT"], MUTED, 16)
+		_label(story, AdoStory.STORY["MG01.W1_70" if first else "MG01.W2_35"][0], INK, 19)
 	else:
 		_label(story, "保留记忆尚未解锁", GOLD, 17)
-		_label(story, "第 1 段尚未提交。战斗胜利后可在暮汀补做。", INK, 16)
+		_label(story, "战斗已暂停。本场前段已跳过出示铜哨，当前无法直接确认，请先跳过并在战后经「旧档案」追忆补做。", INK, 16)
 
 	choices = VBoxContainer.new()
 	choices.name = &"Choices"

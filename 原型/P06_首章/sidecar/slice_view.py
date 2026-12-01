@@ -1190,7 +1190,7 @@ def battle_view(game):
     fields = ('event_id', 'tick', 'type', 'actor', 'target', 'position', 'action',
               'action_id', 'actual_hp_damage', 'absorbed', 'move', 'cells',
               'release_tick', 'cast_id', 'until', 'surface', 'phase', 'effective',
-              'ward', 'attacker', 'members', 'amount', 'expires')
+              'ward', 'attacker', 'members', 'amount', 'expires', 'boss', 'window')
     for event in ([] if from_history else battle['events']):
         if event['type'] == 'windup' and (event.get('move') in ADO_MOVES or event.get('move') in INFANTRY_MOVES
                                            or event.get('move') in ENEMY_MOVES or event.get('move') in HERO_MOVES
@@ -1246,7 +1246,7 @@ def battle_view(game):
                 spear_event or en01_event or infantry_event or hero_event or ado_event or sev_event
                 or general_event or mimic_started or skill_heal or mist_delay or enemy_event or bone_guard
                 or edge_event or law_event or formatting_event or summon_event or charge_moved
-                or pin or movement or name in CONCEAL_EVENTS):
+                or pin or movement or name in CONCEAL_EVENTS or name == 'boss_memory_unavailable'):
             continue
         row = {key: event[key] for key in fields if key in event}
         if name in CONCEAL_EVENTS:
@@ -1387,6 +1387,8 @@ def battle_view(game):
             row['memory_pose'] = bool(battle['boss_dialogue_queue'])
             if pending.get('move_id') in ADO_MOVES and not battle.get('result'):
                 row['boss_pending'] = {key: pending.get(key) for key in ('move_id', 'id', 'facing')}
+                if pending['move_id'] == 'MG01-C':
+                    row['boss_pending']['no_history'] = pending.get('no_history', pending.get('history_axis') is None)
             row['boss_barrier'] = sum(p['amount'] for p in actor['timed_shields']
                                       if p['effect'] == 'MG01-B' and p['expires'] >= battle['tick'])
         actor_rows.append(row)
@@ -1421,7 +1423,7 @@ def combat_notes(events, by_id):
             event = {**event, 'move': movement}
         if ((not bone_guard and not pin and not movement and kind not in CONCEAL_EVENTS
              and kind not in ('release', 'heal', 'down', 'boss_phase', 'boss_private_shield', 'skill_miss',
-                                           'boss_memory_choice', 'cast_delayed', 'guard_redirect', 'shared_shield'))
+                                           'boss_memory_choice', 'boss_memory_unavailable', 'cast_delayed', 'guard_redirect', 'shared_shield'))
                 or (kind == 'release' and (not event.get('move') or event['move'] == 'BASIC'))
                 or (kind == 'heal' and not event['effective'])):
             continue
@@ -1429,7 +1431,8 @@ def combat_notes(events, by_id):
         if len(notes) >= 8:
             break
     fields = ('id', 'event_id', 'tick', 'type', 'actor', 'target', 'move', 'phase', 'amount',
-              'actual_hp_damage', 'absorbed', 'effective', 'release_tick', 'ward', 'members', 'expires', 'until', 'position')
+              'actual_hp_damage', 'absorbed', 'effective', 'release_tick', 'ward', 'members', 'expires', 'until', 'position',
+              'boss', 'choice', 'window')
     return [{key: event[key] for key in fields if key in event}
             | ({'reason': event['reason']} if event['type'] == 'conceal_revealed' and 'reason' in event else {})
             for event in (notes or ([last_hit] if last_hit is not None else []))]
@@ -1455,8 +1458,10 @@ def memory_reply(game, battle):
     # Closing a memory window can settle the battle and append a result at the same tick.
     event = next((entry for entry in reversed((battle or {}).get('events', [])[-2:])
                   if entry['type'] != 'result'), {})
-    if event.get('type') != 'boss_memory_choice' or event['choice'] == 'skip' or event['boss'] not in HUNT_GENERALS:
+    if event.get('type') != 'boss_memory_choice' or event['boss'] not in HUNT_GENERALS:
         return {}
+    if event['choice'] == 'skip':
+        return {'id': event['window'], 'skipped': True} if event['boss'] == 'MG01' else {}
     actor = memory_actor(battle, event['boss'])
     card = next(row for row in actor['awakening']['dialogue_windows'] if row['window_id'] == event['window'])
     speaker = hunt_general(game, event['boss'])['human_name']
@@ -2508,6 +2513,7 @@ def make_view(game, ledger, primary, committed_save_version=None):
             'commissioned': 'ST-101' in facts, 'commission_receipt': commission, 'complete': 'ST-102' in facts,
             'tutorial_area': active and state['mission'] == 'TUTORIAL',
             'tutorial_return': state['mission'] == 'TUTORIAL',
+            'ado_expedition': state['route'] == 'HUNT-MG01' and state['phase'] != 'TOWN',
             'hunts': [hunt for hunt in hunts.values() if hunt],
             'hunt': hunts['MG01'], 'sev_hunt': hunts['MG02'], 'finale': finale,
             'rescue': rescue_view(game) if state['capture_batches'] else {},
