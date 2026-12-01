@@ -514,7 +514,7 @@ func _fight(expected: String) -> bool:
 			if not reports.is_empty() and reports[-1]["encounter_id"] == expected and reports[-1]["result"] == "VICTORY" and saw_warning:
 				if pacing:
 					await get_tree().create_timer(1.45).timeout
-				return true
+				return await _wait_battle_handoff(expected)
 			failure = "Unexpected result or missing warning for " + expected
 			return false
 		var prior_hit: int = app.board.stage.audit.spear_hits
@@ -2115,6 +2115,13 @@ func _check_campaign_research() -> void:
 	side_checks["research_budget"] = budget
 
 
+func _wait_battle_handoff(encounter: String) -> bool:
+	if await _wait_until(func(): return not app._is_battle_finishing(), 5000):
+		return true
+	failure = "The completed battle did not hand off from its final animation: " + encounter
+	return false
+
+
 func _finale_steps() -> bool:
 	var snapshot: Dictionary = app.view.battle_view
 	var encounter: String = snapshot.encounter
@@ -2130,10 +2137,7 @@ func _finale_steps() -> bool:
 			if report.encounter_id != encounter:
 				failure = "The finale was missing its completed battle report"
 				return false
-			if not await _wait_until(func(): return not app._is_battle_finishing(), 5000):
-				failure = "The completed finale battle did not hand off from its final animation: " + encounter
-				return false
-			return true
+			return await _wait_battle_handoff(encounter)
 		if not await _command("step"):
 			return false
 	failure = "Finale fight exceeded the smoke step limit: " + encounter
@@ -5579,6 +5583,7 @@ func _wait_until(condition: Callable, timeout_ms: int) -> bool:
 
 
 func _run() -> void:
+	var fixture_audit: Dictionary = {}
 	if UI_CHECKS.has(mode):
 		if await _wait_ready():
 			var checks: Script = load(UI_CHECKS[mode])
@@ -5640,6 +5645,10 @@ func _run() -> void:
 			var runner: Node = checks.new()
 			add_child(runner)
 			failure = await runner.verify(app)
+			if mode == "spear-fixtures" and failure.is_empty() and not runner.verified_all_branches:
+				failure = "Frozen spear verification stopped before completing all branch assertions"
+			if runner.stage != null:
+				fixture_audit = runner.stage.audit
 		elif mode == "ado-grip":
 			var runner = preload("res://ado_checks.gd").new()
 			add_child(runner)
@@ -5837,7 +5846,7 @@ func _run() -> void:
 		"state_digest": app.client.frame.get("state_digest"), "domain_sequence": app.client.frame.get("domain_sequence"),
 		"files": app.client.frame.get("files"), "warnings_played": app.sound_count, "elapsed_ms": Time.get_ticks_msec() - began,
 		"window_px": [app.get_window().size.x, app.get_window().size.y]}
-	result["shield_visuals"] = app.board.stage.audit
+	result["shield_visuals"] = app.board.stage.audit if fixture_audit.is_empty() else fixture_audit
 	result["sidecar_reads"] = {"inline": app.client.views_in_receipts, "snapshots": app.client.snapshot_requests,
 		"battle_boards_reused": app.client.battle_boards_reused}
 	result["ado_audio"] = app.ado_sound_counts
