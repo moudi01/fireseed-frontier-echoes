@@ -8,15 +8,15 @@ const QUESTS := {
 	"MG01": {
 		"title": "裂口铜哨 · 寄存委托", "item": "裂口铜哨",
 		"steps": ["寄存登记", "秦姨证词", "修缮取回"],
-		"launch": ["前往修钟匠铺 ▸", "寻访秦姨 ▸", "返回修钟匠铺 ▸"],
+		"launch": ["前往修钟匠铺 ▸", "寻访秦姨 ▸", "选择取回方式 ▸"],
 		"action": ["查阅寄存登记", "核对证词", "修缮并取回铜哨"],
 		"scenes": [
-			["修钟匠铺", "修钟匠", "跟我去趟修钟匠铺。柜台上那枚裂口铜哨，有旧巡逻名册和寄存单可查。",
-				"名册和寄存单都在这儿。你对着实物看，哨口的裂缝和登记的对得上。"],
+			["修钟匠铺", "修钟匠", "跟我去趟修钟匠铺。柜台上留着旧巡逻名册和裂口铜哨的寄存单。",
+				"名册和寄存单都在这儿。你看寄存单上这幅拓印，哨口的缺口也记下了。"],
 			["秦姨住处", "秦姨", "寄存单对上了。再问问秦姨，她手里还有那张旧照片。",
 				"你看这张旧照片。%s以前吹集合哨叫厨房开饭，哨口的缺口那时就有了。"],
-			["修钟匠铺", "修钟匠", "登记和证词都核实了。把寄存单带回去，修好就能取走原物。",
-				"照寄存单取同一枚。修缮费是 %s，你想好了我就动手。"],
+			["修钟匠铺", "修钟匠", "登记和证词都核实了。同一枚铜哨，可以托修钟匠代领，也可以自己跑一趟。",
+				"两条路都是 %s。托我代领，当天就交到你手上。亲自去的话，我把柜号和去路标给你。"],
 		],
 	},
 	"MG02": {
@@ -92,6 +92,8 @@ static func collection_text(entry: Dictionary, quest_id: String) -> String:
 		return "已取回原物 · 已入任务物品"
 	var fee: Dictionary = {"copper": receipt.copper} if quest_id == "MG01" else receipt.get("paid", {})
 	var verb := "修缮取回" if quest_id == "MG01" else "取回"
+	if quest_id == "MG01" and receipt.get("source") == "field":
+		return "第 %d 日从旧岗亭取回 · 定位时已付 %s" % [int(receipt.day), cost_text(fee)]
 	return "第 %d 日%s%s" % [int(receipt.day), verb, " · 支付 " + cost_text(fee) if not fee.is_empty() else ""]
 
 
@@ -110,14 +112,28 @@ static func build_scene(quest_id: String, stage: String, view: Dictionary, repla
 		for past: String in ["record", "witness"]:
 			if not str(entry.get(past, "")).is_empty():
 				lines.append_array(_stage_lines(quest_id, past, entry, archived))
-		if stage == "done" and not entry.get("collection", {}).is_empty():
+		if quest_id == "MG01" and entry.get("collection", {}).get("source") == "field":
+			lines.append(_line("断誓堡垒 · 旧岗亭", "沈砚", "寄存柜已经空了。" + collection_text(entry, quest_id) + "，铜哨已收进任务物品。"))
+		elif stage == "done" and not entry.get("collection", {}).is_empty():
 			lines.append_array(_stage_lines(quest_id, "collect", entry, archived))
 			lines.append_array(_handoff(quest_id, archived))
+			if quest_id == "MG01":
+				lines.append(_line("断誓堡垒 · 旧岗亭", "沈砚", "寄存柜已经空了。修钟匠代领的那枚铜哨，已经交到我们手里。"))
 		else:
 			var text: String = entry.get("field_location", "这件原物已登记为现场自取。")
 			if stage == "done":
 				text = "这件原物已经从现场取回，记入了任务物品。"
 			lines.append(_line("暮汀 · 旧档案", "沈砚", text))
+	elif quest_id == "MG01" and stage == "field":
+		var field: Dictionary = entry.field
+		var registration: Dictionary = field.registration
+		lines.append(_line("暮汀 · 修钟匠铺", "修钟匠", "%s 第 %d 日已付 %d 铜，柜号给你留着。" % [
+			field.statement, int(registration.day), int(registration.copper)]))
+		if not field.last_attempt.is_empty():
+			lines.append(_line("暮汀 · 修钟匠铺", "沈砚", "上次调查未取到铜哨。原物仍在同一柜格，重试无需再付定位费。"))
+		lines.append(_line("断誓堡垒 · 旧岗亭", "沈砚", _investigation_quote(field.quote)))
+		choices.append(_choice("带队前往旧岗亭", "recover", ["start", "MG01", "CONFIRM"], true, field.start_blocker))
+		choices.append(_choice("暂且搁置"))
 	elif stage in STAGES:
 		lines = _stage_lines(quest_id, stage, entry, archived)
 		var label: String = script.action[STAGES.find(stage)]
@@ -138,10 +154,20 @@ static func build_scene(quest_id: String, stage: String, view: Dictionary, repla
 				hint = "还缺 " + short_text
 			after_lines = _handoff(quest_id, archived)
 		choices.append(_choice(label, "quest", args, true, hint))
+		if quest_id == "MG01" and stage == "collect":
+			var field: Dictionary = entry.field
+			lines.append(_line("暮汀 · 修钟匠铺", "修钟匠", field.statement + "\n" + _investigation_quote(field.quote)))
+			choices.append(_choice("现场自取 · 付 %s 锁定旧岗亭" % cost_text(cost(quest_id, entry)), "clue",
+				["locate", "MG01", "CONFIRM"], false, field.locate_blocker))
 		choices.append(_choice("暂且搁置"))
 	else:
 		return {}
 	return {"title": script.title, "lines": lines, "choices": choices, "after_lines": after_lines}
+
+
+static func _investigation_quote(quote: Dictionary) -> String:
+	return "出发需 %d 份补给，调查 %d 战、%d 个行动日，预计第 %d 日归城结算。胜利带回铜哨，撤退或败战可再来。" % [
+		int(quote.supply), int(quote.battles), int(quote.days), int(quote.settles_on)]
 
 
 static func _stage_lines(quest_id: String, stage: String, entry: Dictionary, archived: bool) -> Array[Dictionary]:

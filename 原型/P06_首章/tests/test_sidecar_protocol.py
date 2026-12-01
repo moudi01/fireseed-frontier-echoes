@@ -30,6 +30,7 @@ COMMAND_CASES = {
     'case': (['escort', MEMBER, 'CONFIRM'], ['escort', MEMBER, 'CANCEL']),
     'challenge': (['MG04'], ['MG05']),
     'choose': (['CLEANSE', 'EV36', 'JC-000001'], ['CLEANSE', 'EV36', 'JC-00001']),
+    'clue': (['locate', 'MG01', 'CONFIRM'], ['locate', 'MG02', 'CONFIRM']),
     'craft': (['CO10'], ['CO11']),
     'deploy': ([MEMBER, 'on'], [MEMBER, 'toggle']),
     'deploy_at': ([MEMBER, '-123', '12', '5', OTHER_MEMBER], [MEMBER, '-123', '12', '6', OTHER_MEMBER]),
@@ -57,6 +58,7 @@ COMMAND_CASES = {
     'place': ([MEMBER, '-999', '999', '5'], [MEMBER, '-1000', '999', '5']),
     'plan': (['PL01', 'PL02', 'PL05'], ['PL01', 'PL02', 'PL01']),
     'quest': (['report', 'MG01', 'CONFIRM'], ['report', 'MG05', 'CONFIRM']),
+    'recover': (['start', 'MG01', 'CONFIRM'], ['start', 'MG01', 'CAP-0001', 'CONFIRM']),
     'recruit': (['M04'], ['M05']),
     'remember': (['MG04'], ['MG05']),
     'rescue': (['investigate', 'start', 'CAP-0001', 'CONFIRM'], ['investigate', 'start', 'CAP-001', 'CONFIRM']),
@@ -124,7 +126,7 @@ class SidecarProtocolTests(unittest.TestCase):
 
     def test_command_inventory_and_unique_argument_rules(self):
         self.assertEqual(self.schema['$schema'], 'https://json-schema.org/draft/2020-12/schema')
-        self.assertEqual(len(COMMAND_CASES), 58)
+        self.assertEqual(len(COMMAND_CASES), 60)
         expected = Counter(COMMAND_CASES.keys())
         self.assertEqual(Counter(self.schema['properties']['command']['enum']), expected)
         self.assertEqual(set(self.service['COMMANDS']), set(expected))

@@ -6,6 +6,7 @@ const UI_CHECKS := {
 	"opening-flow": "res://smoke_dialog_checks.gd",
 	"explore-march-ui": "res://smoke_march_checks.gd",
 	"town-drawers": "res://smoke_town_drawer_checks.gd",
+	"whistle-investigation": "res://smoke_whistle_investigation.gd",
 	"finale-b-endings": "res://smoke_finale_b_checks.gd",
 }
 const FORTRESS_ART_LABELS := {"B1": "watch", "B2": "flank", "G": "keep", "L": "trench"}

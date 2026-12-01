@@ -1125,7 +1125,7 @@ func _flush_receipt_sounds() -> void:
 
 
 func _notice(message: String, command := "", args: Array = []) -> void:
-	if command == "quest" and not _town_event_pending.is_empty() and args == _town_event_pending.args:
+	if command == _town_event_pending.get("command") and args == _town_event_pending.get("args"):
 		notice.text = ""
 		return
 	var plain := message.strip_edges()
@@ -3649,7 +3649,8 @@ func _open_town_event(quest_id: String) -> void:
 	if _town_event_active() or client.busy or client.blocked or settings_open or not confirmation.is_empty():
 		return
 	var stage: String = TownQuestScripts.evidence(quest_id, view).get("stage", "")
-	var scene := TownQuestScripts.build_scene(quest_id, stage, view, stage in ["done", "field"])
+	var replay := stage == "done" or (stage == "field" and quest_id != "MG01")
+	var scene := TownQuestScripts.build_scene(quest_id, stage, view, replay)
 	if scene.is_empty():
 		return
 	_town_event_quest = quest_id
@@ -3665,13 +3666,14 @@ func _select_town_event_choice(action: Dictionary) -> void:
 		return
 	if not _town_event_pending.is_empty() or client.busy or client.blocked or not action.enabled:
 		return
-	var stage: String = action.args[1]
+	var stage: String = TownQuestScripts.evidence(_town_event_quest, view).get("stage", "")
 	var scene := TownQuestScripts.build_scene(_town_event_quest, stage, view)
-	if scene.is_empty() or not scene.choices[0].enabled:
+	if not scene.get("choices", []).any(func(choice: Dictionary) -> bool:
+		return choice.command == action.command and choice.args == action.args and choice.enabled):
 		_town_event.show_error("条件已变化，请核对后再选择。", scene)
 		return
-	_town_event_pending = {"args": action.args, "stage": stage, "version": int(client.frame.state_version),
-		"title": scene.title, "after_lines": scene.after_lines}
+	_town_event_pending = {"command": action.command, "args": action.args, "stage": stage, "version": int(client.frame.state_version),
+		"title": scene.title, "after_lines": scene.after_lines if action.command == "quest" else []}
 	_town_event.set_working(true)
 	if not client.submit(action.command, action.args) and not client.busy and not _town_event_pending.is_empty():
 		_finish_town_event_request()
@@ -3683,8 +3685,12 @@ func _finish_town_event_request() -> void:
 	var request := _town_event_pending
 	_town_event_pending = {}
 	var stage: String = TownQuestScripts.evidence(_town_event_quest, view).get("stage", "")
-	var committed_stage: String = {"record": "witness", "witness": "collect", "collect": "done"}[request.stage]
-	if int(client.frame.get("state_version", -1)) <= request.version or stage != committed_stage:
+	var advanced: bool
+	match request.command:
+		"recover": advanced = view.get("phase") == "BATTLE" and view.get("whistle_recovery", {}).get("state") == "battle"
+		"clue": advanced = stage == "field"
+		_: advanced = stage == {"record": "witness", "witness": "collect", "collect": "done"}.get(request.stage)
+	if int(client.frame.get("state_version", -1)) <= request.version or not advanced:
 		var message := _town_notice_error if not _town_notice_error.is_empty() else "委托未推进，请核对条件后重试。"
 		var scene := TownQuestScripts.build_scene(_town_event_quest, request.stage, view)
 		_clear_town_notice()
@@ -4778,7 +4784,8 @@ func _town_event_key(id: String) -> String:
 
 func _town_evidence_waiting() -> bool:
 	for id: String in TownQuestScripts.IDS:
-		if TownQuestScripts.evidence(id, view).get("stage") in TownQuestScripts.STAGES:
+		var stage: String = TownQuestScripts.evidence(id, view).get("stage", "")
+		if stage in TownQuestScripts.STAGES or (id == "MG01" and stage == "field"):
 			return true
 	return false
 
@@ -4843,7 +4850,7 @@ func _evidence_task_card(id: String, entry: Dictionary) -> void:
 	match stage:
 		"collect": hint = "已核实证词 · 取回需 " + TownQuestScripts.cost_text(TownQuestScripts.cost(id, entry))
 		"done": hint = TownQuestScripts.collection_text(entry, id)
-		"field": hint = "已登记为现场自取"
+		"field": hint = "已定位旧岗亭 · 可带队调查" if id == "MG01" else "已登记为现场自取"
 	var note := _label(footer, hint, MUTED, 14)
 	note.autowrap_mode = TextServer.AUTOWRAP_OFF
 	note.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -4863,12 +4870,16 @@ func _evidence_card_row(parent: Container) -> HBoxContainer:
 func _evidence_scene_button(id: String, stage: String, parent: Container) -> void:
 	var index := TownQuestScripts.STAGES.find(stage)
 	var label: String = TownQuestScripts.QUESTS[id].launch[index] if index >= 0 else "回看经过"
+	if id == "MG01" and stage == "field":
+		label = "前往旧岗亭 ▸"
 	var entry := _button(label, _town_event_key(id), _open_town_event.bind(id), not client.busy and not client.blocked, parent)
 	_style_town_action(entry, "TownQuick", 14, 32.0)
 	entry.size_flags_horizontal = SIZE_SHRINK_END
 
 
 func _whistle_receipt_text(collection: Dictionary) -> String:
+	if collection.get("source") == "field":
+		return "裂口铜哨 · 第 %d 日从旧岗亭取回 · 定位时已付 %d 铜；寄存柜已空。" % [int(collection.day), int(collection.copper)]
 	return "裂口铜哨 · 第 %d 日修缮取回 · 支付 %d 铜" % [int(collection.day), int(collection.copper)]
 
 
@@ -6084,12 +6095,18 @@ func _settlement_actions() -> void:
 	var scouting_delivered: bool = scouting.get("delivered_here", false)
 	var settlement: Dictionary = view.get("settlement", {})
 	var tutorial_result := str(settlement.get("result", "")) if not scouting.is_empty() else ""
+	var recovery: Dictionary = view.get("whistle_recovery", {})
 	var heading := "侦路调查已交付" if scouting_delivered else "远征结算"
 	if tutorial_result == "SAFE_RETURN":
 		heading = ChapterCopy.text("UI.S06.TTL.RETURN_SAFE", [int(view.day)])
 	elif tutorial_result == "DEFEAT":
 		heading = ChapterCopy.text("UI.S06.TTL.RETURN_DEFEAT")
+	if not recovery.is_empty():
+		heading = "旧岗亭 · 调查结算"
 	_label(actions, heading, GOLD, 24)
+	if not recovery.is_empty():
+		var outcome := "胜利归城。裂口铜哨已登记，原柜已空。" if recovery.recovered else "未能取回铜哨。原物仍在旧岗亭，回暮汀可重试，无需再付定位费。"
+		_label(actions, "第 %d 日结算 · 本次消耗 %d 份补给\n%s" % [int(recovery.settles_on), int(recovery.supply_paid), outcome], INK, 17)
 	_summary()
 	for case: Dictionary in view.get("protection_cases", {}).get("reports", []):
 		_protection_report(case)
@@ -6784,6 +6801,8 @@ func _update_combat_actions(snapshot: Dictionary) -> void:
 	var target: Dictionary = view.get("rescue", {}).get("target", {})
 	var finale: Dictionary = view.get("finale", {})
 	_battle_heading.text = "战报" if _battle_log_open else ("转运点救援" if not target.is_empty() else "")
+	if not _battle_log_open and view.get("whistle_recovery", {}).get("state") == "battle":
+		_battle_heading.text = "断誓堡垒 · 旧岗亭调查"
 	if not _battle_log_open and not finale.is_empty():
 		_battle_heading.text = _finale_battle_title(finale.stage)
 	command_buttons["flee CONFIRM"].visible = finale.is_empty()
