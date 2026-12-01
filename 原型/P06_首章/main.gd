@@ -1840,6 +1840,14 @@ func _chapter_goal_text() -> String:
 				return AdoStory.UI["HUD.GOAL_DONE"]
 			if ado.reported and not ado.awakened and not sev.get("report_ready", false) and not sev.get("reported", false):
 				return "可选追忆：在「旧档案」追忆阿铎" if ado.evidence else ADO_REPORT_COPY["UI.S201.HUD.GOAL_RECALL"]
+	elif view.get("phase") == "BATTLE":
+		var snapshot: Dictionary = view.battle_view
+		if snapshot.encounter == "BATTLE-MG01":
+			var memory: Dictionary = view.get("battle_memory", {})
+			for index in range(snapshot.events.size() - 1, -1, -1):
+				var note: Dictionary = snapshot.events[index]
+				if note.type == "boss_phase" and (memory.is_empty() or int(memory.number) + 1 == int(note.phase)):
+					return AdoStory.UI["HUD.PHASE_SHIFT"] % (70 if int(note.phase) == 2 else 35)
 	elif view.get("phase") == "EXPLORE":
 		var scouting: Dictionary = view.get("scouting", {})
 		if not scouting.is_empty():
@@ -2043,6 +2051,8 @@ func _present_town_spotlight(active: bool) -> void:
 
 
 func _clear_town_notice() -> void:
+	_ado_first_report_receipt = ""
+	_ado_recall_completed = false
 	if notice.text.strip_edges() != _town_notice_error:
 		notice.text = ""
 
@@ -4805,6 +4815,8 @@ func _toggle_first_expedition() -> void:
 
 
 func _toggle_chapter_history() -> void:
+	_ado_first_report_receipt = ""
+	_ado_recall_completed = false
 	if not chapter_history_open:
 		_archive_list_scroll = _action_scroll.scroll_vertical
 		_archive_record_id = ""
@@ -4933,6 +4945,8 @@ func _evidence_task_card(id: String, entry: Dictionary) -> void:
 	note.size_flags_horizontal = SIZE_EXPAND_FILL
 	note.size_flags_vertical = SIZE_SHRINK_CENTER
 	_evidence_scene_button(id, stage, footer)
+	if id == "MG01":
+		_label(body, AdoStory.UI["TIP.WHISTLE_SHARED"], MUTED, 16)
 
 
 func _evidence_card_row(parent: Container) -> HBoxContainer:
@@ -5013,7 +5027,7 @@ func _hunt_report_lines(hunt: Dictionary) -> PackedStringArray:
 		lines.append("报告已交存 · 首交奖励\n" + _hunt_reward(hunt))
 		lines.append("第 %d 日交存" % int(hunt.report_delivery_day))
 		lines.append("「%s」现存 %d 本" % [hunt.report_book.name, int(hunt.report_book.count)])
-		if hunt.id == "MG01":
+		if hunt.id == "MG01" and _ado_first_report_receipt.is_empty():
 			lines.append(ADO_REPORT_COPY["UI.S201.TIP.REPORT_REPLAY"])
 			lines.append(AdoStory.STORY["ST201.REPORT_REPLAY_AWAKEN" if hunt.awakened else "ST201.REPORT_REPLAY_NORMAL"][0])
 	return lines
@@ -5090,6 +5104,7 @@ func _hunt_archive(hunt: Dictionary) -> void:
 
 
 func _toggle_remembrance_history(general_id: String) -> void:
+	_ado_first_report_receipt = ""
 	_ado_recall_completed = false
 	remembrance_history_open = not remembrance_history_open
 	remembrance_history_general = general_id
@@ -5943,6 +5958,9 @@ func _expedition_actions() -> void:
 		var starting_profile: String = routes[0].profile if ordinary.is_empty() else ordinary.profile
 		_button("选择普通路线", "ordinary-route-picker", _set_ordinary_route_profile.bind(starting_profile))
 	if selected.is_empty():
+		if view.get("complete", false) and not view.get("chapter", {}).get("archived", false):
+			var locked := _input_action(AdoStory.UI["BTN.HUNT_MG01"], "challenge", ["MG01"], "", false)
+			locked.tooltip_text = "请先在「旧档案」交存首章档案，再开启断誓堡垒讨伐。"
 		for hunt in hunts:
 			if not hunt.defeated:
 				_input_action(AdoStory.UI["BTN.HUNT_MG01"] if hunt.id == "MG01" else "选定%s讨伐" % hunt.name, "challenge", [hunt.id])
@@ -6156,6 +6174,7 @@ func _ado_memory_actions(memory: Dictionary) -> void:
 		primary.theme_type_variation = &"FieldPrimary"
 	else:
 		primary.focus_mode = Control.FOCUS_NONE
+		primary.tooltip_text = "前段已跳过，当前不可确认；请先跳过，战后可在「旧档案」追忆补做。"
 	var skip := _input_action(AdoStory.UI["BTN.W1_SKIP" if first else "BTN.W2_SKIP"], "memory", ["skip", memory.id], "", true, card.choices)
 	skip.tooltip_text = "跳过将按普通击败结算，战后可在「旧档案」经追忆补唤醒。"
 	for button: Button in [primary, skip]:
@@ -6924,8 +6943,7 @@ func _update_combat_actions(snapshot: Dictionary) -> void:
 		for note: Dictionary in snapshot.events:
 			if note.type == "boss_memory_unavailable" and note.get("boss") == "MG01":
 				pages.append(AdoStory.UI["TIP.WINDOW_LOCKED"])
-			elif note.type == "boss_phase":
-				pages.append(AdoStory.UI["HUD.PHASE_SHIFT"] % (70 if int(note.phase) == 2 else 35))
+
 	_ado_combat_story.present(pages, settings["大字"])
 	command_buttons["flee CONFIRM"].visible = finale.is_empty()
 	_battle_heading.visible = not _battle_heading.text.is_empty()
@@ -7237,9 +7255,14 @@ func _combat_log(snapshot: Dictionary) -> Array[Dictionary]:
 			"down":
 				detail = actor + " 倒地"
 			"boss_phase":
-				detail = "%s 进入第 %d 阶段" % [actor, int(event.phase)]
+				if snapshot.encounter == "BATTLE-MG01":
+					detail = "守誓将换阵：防线压迫升级（70%）" if int(event.phase) == 2 else "守誓将死守：全线强攻将至（35%）"
+				else:
+					detail = "%s 进入第 %d 阶段" % [actor, int(event.phase)]
 			"boss_private_shield":
 				detail = "%s 获得 %s 护盾" % [actor, str(event.amount).trim_suffix(".0")]
+				if event.get("move") == "MG01-B":
+					detail += "（持续 %d 拍）" % (int(event.expires) - int(event.tick) + 1)
 			"private_shield":
 				detail = "%s 架刀获得 %d 点自身护盾，持续至第 %d 拍" % [actor, int(event.amount), int(event.expires)]
 			"conceal_ready":

@@ -1174,7 +1174,7 @@ func _check_chapter_delivery() -> void:
 			failure = "The Ado goal suppressed the actual deployment budget"
 			return
 		if not app._receipt_plate.is_visible_in_tree() or not app._receipt_text.text.ends_with(receipt + next_hint) \
-				or not _panel_has("当前仅作回看，不再发放奖励。") or not app.command_buttons.has("dialogue next") \
+				or _panel_has("当前仅作回看，不再发放奖励。") or not app.command_buttons.has("dialogue next") \
 				or not app.command_buttons.has("dialogue skip"):
 			failure = "The first report did not show the reward and next goal in a dismissible receipt"
 			return
