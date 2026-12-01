@@ -44,6 +44,20 @@ class DeploymentGame(Game):
         return super().choose(option_id, target, plan)
 
     def dispatch(self, command, args):
+        if command == 'quest' and args == ['MG01', 'witness'] and 'ST-104' not in self.s['campaign']['facts']:
+            super().dispatch(command, args)
+            return '已核实铜哨证词。'
+        if command == 'clue' and args == ['locate', 'MG01', 'CONFIRM']:
+            require('MG01' not in self.s['original_recovery']['targets'],
+                    '已选现场取回，请前往旧岗亭。')
+            super().dispatch(command, args)
+            return '已支付原委托费用，现场取回地点已锁定为旧岗亭。'
+        if command == 'recover' and args == ['start', 'MG01', 'CONFIRM']:
+            super().dispatch(command, args)
+            return '已出发前往断誓堡垒旧岗亭。'
+        if command == 'quest' and args == ['MG01', 'collect', 'CONFIRM']:
+            field = self.s['original_recovery']['targets'].get('MG01', {})
+            require(field.get('status') != 'RECOVERED', '裂口铜哨已从旧岗亭取回。')
         if command == 'event' and tuple(args) in LOCAL_PROTECTION_ACTIONS:
             case = self.s.get('cases', {}).get(args[0])
             # The frozen client describes an old receipt as a successful command.
