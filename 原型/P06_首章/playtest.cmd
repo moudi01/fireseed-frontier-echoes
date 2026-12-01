@@ -1,15 +1,21 @@
 @echo off
-setlocal
-set "P06_RELEASE=windows-20261124-235726-e44ab7"
-if exist "%~dp0build\%P06_RELEASE%\P06.exe" goto launch
-for /f "delims=" %%B in ('dir /b /ad /o-n "%~dp0build\windows-*" 2^>nul') do (
+setlocal DisableDelayedExpansion
+rem Match the timestamp and hex ID format accepted by playtest.py.
+for /f "delims=" %%B in ('dir /b /ad /o-n "%~dp0build\windows-*" 2^>nul ^| findstr /r /x "windows-........-......-......" ^| findstr /r /x "windows-[0-9][0-9]*-[0-9][0-9]*-[0-9a-f][0-9a-f]*"') do (
     if exist "%~dp0build\%%B\P06.exe" if exist "%~dp0build\%%B\sidecar\runtime\python.exe" (
-        set "P06_RELEASE=%%B"
-        goto launch
+        set "selected=%%B"
+        if not defined P06_RELEASE goto launch
+        setlocal EnableDelayedExpansion
+        if "%%B"=="!P06_RELEASE!" (
+            endlocal
+            goto launch
+        )
+        endlocal
     )
 )
-echo Run build_windows.ps1 to build P06 first. 1>&2
+if defined P06_RELEASE echo P06_RELEASE does not identify a complete build. 1>&2
+if not defined P06_RELEASE echo Run build_windows.ps1 to build P06 first. 1>&2
 exit /b 1
 :launch
-"%~dp0build\%P06_RELEASE%\sidecar\runtime\python.exe" -B -I "%~dp0playtest.py" "%P06_RELEASE%" %*
+"%~dp0build\%selected%\sidecar\runtime\python.exe" -B -I "%~dp0playtest.py" "%selected%" %*
 exit /b %errorlevel%
