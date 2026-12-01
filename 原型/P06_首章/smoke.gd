@@ -211,6 +211,9 @@ func _press(key: String, accept_confirmation := true) -> bool:
 		if sections.has(parts[0]) and app.command_buttons.has(sections[parts[0]]):
 			if not await _press(sections[parts[0]]):
 				return false
+	if app._contact_shell() and key.begins_with("stance ") and not app.command_buttons.has(key):
+		if not await _press("inspect-stance"):
+			return false
 	if app._explore_walk_mode and app._explore_ui._drawer_tween != null and app._explore_ui._drawer_tween.is_running():
 		await app._explore_ui._drawer_tween.finished
 	var control_key := key
@@ -515,8 +518,19 @@ func _fight(expected: String) -> bool:
 			failure = "Unexpected result or missing warning for " + expected
 			return false
 		var prior_hit: int = app.board.stage.audit.spear_hits
+		var sounds_before: int = app.sound_count
 		if not await _command("step"):
 			return false
+		if mode == "chapter" and app._new_warning:
+			var foreground: bool = app._window_allows_playback()
+			var dispatched: int = app.sound_count - sounds_before
+			if not side_checks.has("warning_receipts"):
+				side_checks["warning_receipts"] = []
+			side_checks.warning_receipts.append({"encounter": expected, "version": app.client.frame.state_version,
+				"focused": get_window().has_focus(), "playback_allowed": foreground, "dispatched": dispatched})
+			if dispatched != int(foreground) or (not foreground and not app._receipt_sounds.has("warning")):
+				failure = "Warning audio did not follow window playback eligibility: " + expected
+				return false
 		if app.warning.visible and not saw_warning:
 			await _capture(expected + "-warning")
 		saw_warning = saw_warning or app.warning.visible
@@ -725,7 +739,14 @@ func _full() -> void:
 		if "B_MATERIAL" not in map_steps or map_steps.size() < 3 or gear.is_empty() or not _panel_has(gear[0]):
 			failure = "Map navigation or the named returned equipment was missing"
 			return
-	if app.warning.visible or app.sound_count < 2:
+	var warnings_expected := 2
+	if mode == "chapter":
+		var receipts: Array = side_checks.get("warning_receipts", [])
+		if receipts.size() < 2:
+			failure = "Missing a first-chapter enemy warning receipt"
+			return
+		warnings_expected = receipts.filter(func(row): return row.playback_allowed).size()
+	if app.warning.visible or app.sound_count < warnings_expected:
 		failure = "Missing final danger clear or warning audio dispatch"
 		return
 	_check_settlement("SAFE_RETURN", mode != "unobserved")
@@ -2108,6 +2129,9 @@ func _finale_steps() -> bool:
 			var report: Dictionary = app.view.finale.reports[-1]
 			if report.encounter_id != encounter:
 				failure = "The finale was missing its completed battle report"
+				return false
+			if not await _wait_until(func(): return not app._is_battle_finishing(), 5000):
+				failure = "The completed finale battle did not hand off from its final animation: " + encounter
 				return false
 			return true
 		if not await _command("step"):
