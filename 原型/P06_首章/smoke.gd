@@ -54,6 +54,13 @@ func _quiet_ado() -> bool:
 
 
 func start(root: Control, scenario: String) -> void:
+	if scenario == "player-entry":
+		# Keep the observer outside the scene: real menu actions reload main.tscn.
+		var checks: Node = load("res://smoke_player_entry.gd").new()
+		get_tree().root.add_child(checks)
+		checks.start(root)
+		queue_free()
+		return
 	app = root
 	mode = scenario
 	if mode == "chapter":

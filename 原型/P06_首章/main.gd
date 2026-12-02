@@ -379,7 +379,7 @@ func _ready() -> void:
 		elif item.begins_with("--smoke="):
 			smoke_mode = item.trim_prefix("--smoke=")
 			_default_playback = "--auto-combat-check" in OS.get_cmdline_user_args()
-			direct = true
+			direct = smoke_mode != "player-entry"
 	var slot_mode := "legacy"
 	if get_tree().has_meta(ENTRY_META):
 		var selection: Dictionary = get_tree().get_meta(ENTRY_META)
@@ -404,6 +404,10 @@ func _ready() -> void:
 	if _main_menu:
 		_build_player_menu()
 		_render()
+		if smoke_mode == "player-entry":
+			var runner: Node = load("res://smoke.gd").new()
+			add_child(runner)
+			runner.start.call_deferred(self, smoke_mode)
 		return
 	_battle_timer = Timer.new()
 	_battle_timer.one_shot = true

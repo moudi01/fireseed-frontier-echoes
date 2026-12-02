@@ -11,6 +11,7 @@ signal replay_requested
 
 const BackdropShader := preload("res://settings_backdrop.gdshader")
 const LicenseReader := preload("res://license_reader.gd")
+const HelpReader := preload("res://help_reader.gd")
 const DesignSize := Vector2(1376.0, 768.0)
 const OpenSeconds := 0.25
 const CloseSeconds := 0.15
@@ -21,8 +22,8 @@ const TrackEnd := 1003.0
 const TrackGrabberWidth := 28
 const Rows := ["volume", "音效", "音乐", "静音", "大字", "低动态", "战斗数字"]
 const RowCenters := [231.0, 283.0, 336.0, 388.0, 490.0, 542.0, 595.0]
-const Footer := ["settings-reset", "settings-back", "settings-licenses", "return-menu", "opening-replay"]
-const FooterText := ["恢复默认", "返回", "许可说明", "返回主菜单", "回看开场字幕"]
+const Footer := ["settings-reset", "settings-back", "settings-licenses", "settings-help", "return-menu", "opening-replay"]
+const FooterText := ["恢复默认", "返回", "许可说明", "帮助手册", "返回主菜单", "回看开场字幕"]
 const Ivory := Color("eee3ce")
 const Bronze := Color("a38b66")
 const Iron := Color("555044")
@@ -31,6 +32,7 @@ const DeepIron := Color("23211d")
 var buttons: Dictionary = {}
 
 var _reader: LicenseReader
+var _help_reader: HelpReader
 var _serif: Font
 var _title_font: FontVariation
 var _backdrop := ShaderMaterial.new()
@@ -118,7 +120,8 @@ func compose(serif: Font, defaults: Dictionary, default_volume: int) -> void:
 	_track.drag_started.connect(_volume_drag_started)
 	_track.drag_ended.connect(_volume_drag_ended)
 	_track.value_changed.connect(_change_volume)
-	var callbacks := [reset_requested.emit, close_requested.emit, _show_licenses, return_menu_requested.emit, replay_requested.emit]
+	var callbacks := [reset_requested.emit, close_requested.emit, _show_licenses, _show_help,
+		return_menu_requested.emit, replay_requested.emit]
 	for index in Footer.size():
 		_make_button(Footer[index], FooterText[index], callbacks[index])
 	resized.connect(_layout)
@@ -173,11 +176,13 @@ func present(values: Dictionary, volume: int, in_session: bool, can_replay: bool
 
 
 func dismiss(reduced: bool) -> void:
-	if _reader != null:
-		_reader.hide()
 	if not _active:
 		return
 	_active = false
+	if _reader != null:
+		_reader.hide()
+	if _help_reader != null:
+		_help_reader.hide()
 	set_process_input(false)
 	mouse_filter = MOUSE_FILTER_IGNORE
 	_track.mouse_filter = MOUSE_FILTER_IGNORE
@@ -219,13 +224,21 @@ func _show_licenses() -> void:
 	if _reader == null:
 		_reader = LicenseReader.new()
 		add_child(_reader)
-		_reader.visibility_changed.connect(_restore_license_focus)
+		_reader.visibility_changed.connect(_restore_reader_focus.bind(_reader, "settings-licenses"))
 	_reader.present(_large)
 
 
-func _restore_license_focus() -> void:
-	if _active and not _reader.visible:
-		_button("settings-licenses").grab_focus.call_deferred()
+func _show_help() -> void:
+	if _help_reader == null:
+		_help_reader = HelpReader.new()
+		add_child(_help_reader)
+		_help_reader.visibility_changed.connect(_restore_reader_focus.bind(_help_reader, "settings-help"))
+	_help_reader.present(_large)
+
+
+func _restore_reader_focus(reader: Window, key: String) -> void:
+	if _active and not reader.visible:
+		_button(key).grab_focus.call_deferred()
 
 
 func _place_controls(in_session: bool, can_replay: bool) -> void:
@@ -236,10 +249,16 @@ func _place_controls(in_session: bool, can_replay: bool) -> void:
 		_button(key).mouse_filter = MOUSE_FILTER_STOP
 	var reset := _button("settings-reset")
 	reset.disabled = _at_defaults()
-	var footer_count := 3 + int(in_session) + int(in_session and can_replay)
-	var width := 216.0 if footer_count == 3 else 180.0
-	var gap := 37.0 if footer_count == 3 else 20.0
-	var left := (DesignSize.x - (width * footer_count + gap * (footer_count - 1))) * 0.5
+	var footer_count := 4 + int(in_session) + int(in_session and can_replay)
+	var gap := 20.0
+	var widths := PackedFloat32Array()
+	var total_width := gap * (footer_count - 1)
+	for index in footer_count:
+		var text_width := _serif.get_string_size(FooterText[index], HORIZONTAL_ALIGNMENT_LEFT, -1, _footer_font_size()).x
+		var width := maxf(150.0, ceilf(text_width) + 44.0)
+		widths.append(width)
+		total_width += width
+	var left := (DesignSize.x - total_width) * 0.5
 	for index in Footer.size():
 		var key: String = Footer[index]
 		var button := _button(key)
@@ -249,8 +268,10 @@ func _place_controls(in_session: bool, can_replay: bool) -> void:
 			button.disabled = false
 		if button.visible and not button.disabled:
 			_order.append(key)
-		button.position = Vector2(left + index * (width + gap), 675.0)
-		button.size = Vector2(width, 42.0)
+		if button.visible:
+			button.position = Vector2(left, 675.0)
+			button.size = Vector2(widths[index], 42.0)
+			left += widths[index] + gap
 
 
 func _layout() -> void:
@@ -270,7 +291,7 @@ func _position_panel() -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if not _active or (_reader != null and _reader.visible):
+	if not _active or (_reader != null and _reader.visible) or (_help_reader != null and _help_reader.visible):
 		return
 	var direction := int(event.is_action_pressed("ui_down", true)) - int(event.is_action_pressed("ui_up", true))
 	if event.is_action_pressed("ui_focus_next"):
@@ -554,8 +575,12 @@ func _draw_footer() -> void:
 			_diamond(Vector2(rect.position.x + 14.0, rect.get_center().y), Vector2(4.0, 5.0),
 				Color("a34b36"), Color("bd875f"), alpha)
 		var dimmed := key == "settings-reset" and _at_defaults()
-		_text(_chrome, FooterText[index], rect.get_center(), 26 if _large else 23,
+		_text(_chrome, FooterText[index], rect.get_center(), _footer_font_size(),
 			Color("8c8274") if dimmed else Ivory, alpha, HORIZONTAL_ALIGNMENT_CENTER)
+
+
+func _footer_font_size() -> int:
+	return 26 if _large else 23
 
 
 func _at_defaults() -> bool:
