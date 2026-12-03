@@ -39,6 +39,24 @@ const RG04_LAKESHORE_BOARDS := ["SALT_CROSSING", "DRY_ISLAND", "MIRROR_COURT", "
 const FORGE_TERRAIN_PROPS := {
 	"HIGH_OBSTACLE": "forge-pillar", "LOW_OBSTACLE": "forge-anvil", "HIGH_GROUND": "forge-gantry",
 }
+const ORDINARY_FIELDS := {
+	"RG03": {
+		"art": MirrorCourt.FIELD_ART, "horizon": 0.37, "floor": Rect2(0.28, 0.38, 0.46, 0.40),
+		"cover": MIRROR_COVER_PROPS, "edge": "mirror-lantern",
+	},
+	"RG05": {
+		"art": ForgeCrossing.FIELD_ART, "horizon": 0.36, "floor": Rect2(0.28, 0.37, 0.46, 0.41),
+		"cover": {"HIGH_OBSTACLE": "forge-pillar", "LOW_OBSTACLE": "forge-anvil"}, "edge": "forge-anvil",
+	},
+	"RG06": {
+		"art": "res://assets/dual_flank/rg06_mist_edge_ink.png", "horizon": 0.29, "floor": Rect2(0.38, 0.29, 0.25, 0.11),
+		"cover": {"HIGH_OBSTACLE": "fortress-rubble", "LOW_OBSTACLE": "mirror-plinth"}, "edge": "SM_RG01_PatrolStone.glb",
+	},
+	"RG08": {
+		"art": "res://assets/dual_flank/rg08_ash_road_ink.png", "horizon": 0.29, "floor": Rect2(0.38, 0.29, 0.25, 0.11),
+		"cover": {"HIGH_OBSTACLE": "forge-pillar", "LOW_OBSTACLE": "forge-anvil"}, "edge": "fortress-rubble",
+	},
+}
 const FORTRESS_COURT_ART := {
 	"B1": "res://assets/fortress/watch_ink_court.png",
 	"B2": "res://assets/fortress/flank_ink_court.png",
@@ -105,6 +123,7 @@ var _salt_crossing := false
 var _rg04_lakeshore := false
 var _forge_crossing := false
 var _citadel_ring := false
+var _ordinary_field := false
 var _route_art: Texture2D
 var _prepared_field_art := ""
 var field_art_timings: Array[Dictionary] = []
@@ -449,6 +468,7 @@ func _refresh() -> void:
 	_town = map_data.is_empty()
 	_town_yard = _town and phase in ["TOWN", "RETURNED", "FAILED", "FIN_C"]
 	_battle_mode = terminal or phase == "BATTLE" or slice.get("route", {}).get("contact_pending", false)
+	_ordinary_field = false
 	if _explore_enabled and phase == "EXPLORE" and not _battle_mode and map_data.has("position"):
 		_refresh_explore(projected)
 		return
@@ -487,6 +507,10 @@ func _refresh() -> void:
 	_citadel_ring = snapshot.get("encounter") in ["BATTLE-DEMON", "BATTLE-ADMIN"] \
 		and CitadelRing.is_active({"phase": "BATTLE" if terminal else phase, "map": map_data})
 	var art_path := _field_art_path(current_site) if _battle_mode and not _town else ""
+	var ordinary_path := _ordinary_field_art(current_site) if _battle_mode and not _town and art_path.is_empty() else ""
+	_ordinary_field = not ordinary_path.is_empty()
+	if _ordinary_field:
+		art_path = ordinary_path
 	if _town_yard:
 		art_path = TOWN_YARD_ART
 	elif not _town and not _battle_mode and phase == "EXPLORE":
@@ -511,7 +535,7 @@ func _refresh() -> void:
 	var terrain_state := [size, _town, _battle_mode, _sideways, art_path, slice.get("region"), slice.get("site"),
 		phase == "MISSING_SEARCH", _show_deployment, town_inspection, _gray_oak_field, _layout_cells, _deployment_cells(),
 		_overlook_width, overlook_path, impact_font_size, _mirror_court, _salt_crossing, _forge_crossing, _citadel_ring,
-		_rg04_lakeshore, map_data.get("forge_anchors", [])]
+		_rg04_lakeshore, _ordinary_field, map_data.get("forge_anchors", [])]
 	var terrain_changed := terrain_state != _terrain_state
 	var same_ado_field: bool = not terrain_changed and phase == "BATTLE" \
 		and snapshot.get("encounter") == "BATTLE-MG01" and snapshot.id == stage.battle_id
@@ -557,6 +581,10 @@ func _refresh() -> void:
 			terrain_changed = terrain_changed or previous_props != stage.scenery.keys()
 		elif _rg04_lakeshore:
 			stage.set_scenery({})
+		elif _ordinary_field:
+			var previous_props: Array = stage.scenery.keys()
+			stage.set_scenery(_ordinary_field_scenery())
+			terrain_changed = terrain_changed or previous_props != stage.scenery.keys()
 		elif slice.get("region", "") == "RG02":
 			stage.set_scenery(_fortress_scenery())
 		else:
@@ -1633,7 +1661,10 @@ func _draw_terrain() -> void:
 	if slice.get("phase") == "MISSING_SEARCH":
 		return
 	if _field_art != null:
-		_terrain.draw_texture_rect(_field_art, _field_art_rect(), false)
+		if _ordinary_field:
+			_draw_ordinary_field()
+		else:
+			_terrain.draw_texture_rect(_field_art, _field_art_rect(), false)
 		if _town_yard:
 			TownGround.paint_landmark_lighting(_terrain, _town_landmarks, _scale, show_models)
 	elif fortress and _battle_mode:
@@ -1671,6 +1702,10 @@ func _draw_terrain() -> void:
 		elif _forge_crossing:
 			var terrain := _terrain_without_props({"HIGH_GROUND": [], "LOW_OBSTACLE": [], "HIGH_OBSTACLE": []}, "forge")
 			ForgeCrossing.draw_terrain(_terrain, coordinate_map, terrain, _scale, _sideways, map_data.get("forge_anchors", []))
+		elif _ordinary_field:
+			_draw_water_and_bridges()
+			var terrain := _terrain_without_props({"HIGH_GROUND": [], "LOW_OBSTACLE": [], "HIGH_OBSTACLE": []}, "ordinary")
+			MirrorCourt.draw_terrain(_terrain, coordinate_map, terrain, _scale, _sideways)
 		else:
 			_draw_ground_obstacles(fortress)
 	if _show_deployment and not town_inspection:
@@ -1715,11 +1750,56 @@ func prepare_field_art(site: String) -> void:
 	if site in slice.get("route", {}).get("cleared", []):
 		return
 	var path := _field_art_path(site)
+	if path.is_empty():
+		path = _ordinary_field_art(site)
 	if site == "D" and slice.get("tutorial_area", false):
 		path = OverlookGround.art_path(_root_cleared())
 	if not path.is_empty() and _prepared_field_art.is_empty() \
 			and ResourceLoader.load_threaded_request(path, "Texture2D") == OK:
 		_prepared_field_art = path
+
+
+func _ordinary_field_art(site: String) -> String:
+	if site == "RESCUE" or slice.get("original_investigation", {}).get("state") == "battle":
+		return ""
+	var settings: Dictionary = ORDINARY_FIELDS.get(slice.get("region", ""), {})
+	var path: String = settings.get("art", "")
+	return path if not path.is_empty() and ResourceLoader.exists(path, "Texture2D") else ""
+
+
+func _ordinary_field_backdrop_bottom() -> float:
+	var top := size.y * 0.34
+	for point: Vector2 in coordinate_map.values():
+		top = minf(top, point.y - _scale)
+	return maxf(5.0, top)
+
+
+func _draw_ordinary_field() -> void:
+	var rect := Rect2(Vector2(4, 4), size - Vector2(8, 8))
+	var settings: Dictionary = ORDINARY_FIELDS[slice.region]
+	var art_size := _field_art.get_size()
+	var floor: Rect2 = settings.floor
+	var horizon := _ordinary_field_backdrop_bottom()
+	# Compress the painted scenery above the grid. Sample only clear ground under the playable cells.
+	_terrain.draw_texture_rect_region(_field_art,
+		Rect2(rect.position, Vector2(rect.size.x, horizon - rect.position.y)),
+		Rect2(Vector2.ZERO, Vector2(art_size.x, art_size.y * float(settings.horizon))))
+	_terrain.draw_texture_rect_region(_field_art,
+		Rect2(Vector2(rect.position.x, horizon), Vector2(rect.size.x, rect.end.y - horizon)),
+		Rect2(floor.position * art_size, floor.size * art_size))
+
+
+func _ordinary_field_scenery() -> Dictionary:
+	if not show_models or coordinate_map.is_empty():
+		return {}
+	var settings: Dictionary = ORDINARY_FIELDS[slice.region]
+	var props := _court_scenery(settings.cover, "ordinary")
+	if props.is_empty():
+		# Open fields have no cover. Keep the single decorative piece clear of the playable grid.
+		var field_width := size.x * (1.0 - _contact_dock_ratio)
+		var edge := Vector2(field_width * 0.23, _ordinary_field_backdrop_bottom() - 4.0)
+		props["ordinary-edge"] = _field_prop(settings.edge, edge, 0.18, 0.65)
+	return props
 
 
 func finish_field_art_prefetch() -> void:

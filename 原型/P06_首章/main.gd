@@ -295,8 +295,7 @@ var profile_panels := false
 var panel_timings: Array[Dictionary] = []
 var _action_scroll: ScrollContainer
 var _town_tab_bar: VBoxContainer
-var _town_tab_scroll: ScrollContainer
-var _town_navigation: HBoxContainer
+var _town_navigation: HFlowContainer
 var _town_buttons: Dictionary = {}
 var _combat_actions: VBoxContainer
 var _general_actions: VBoxContainer
@@ -672,16 +671,12 @@ func _build() -> void:
 	var tab_margin := MarginContainer.new()
 	tab_margin.add_theme_constant_override("margin_right", 44)
 	_town_tab_bar.add_child(tab_margin)
-	_town_tab_scroll = ScrollContainer.new()
-	_town_tab_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_town_tab_scroll.follow_focus = true
-	tab_margin.add_child(_town_tab_scroll)
+	_town_navigation = HFlowContainer.new()
+	_town_navigation.alignment = FlowContainer.ALIGNMENT_CENTER
+	_town_navigation.add_theme_constant_override("h_separation", 10)
+	_town_navigation.add_theme_constant_override("v_separation", 4)
+	tab_margin.add_child(_town_navigation)
 	_town_rule(_town_tab_bar, Color("8a735740"))
-	_town_navigation = HBoxContainer.new()
-	_town_navigation.alignment = BoxContainer.ALIGNMENT_CENTER
-	_town_navigation.add_theme_constant_override("separation", 10)
-	_town_navigation.size_flags_horizontal = SIZE_EXPAND_FILL
-	_town_tab_scroll.add_child(_town_navigation)
 	_build_town_tabs()
 	_town_prep_header = VBoxContainer.new()
 	_town_prep_header.add_theme_constant_override("separation", 5)
@@ -1231,6 +1226,8 @@ func _notice(message: String, command := "", args: Array = []) -> void:
 		notice.text = "手册已放入行囊。"
 	elif command == "finale" and args == ["retry", "CONFIRM"]:
 		notice.text = "已恢复终战前整备，失败记录已保留。"
+	elif command == "finale" and args in [["choice", "KEEP_SELF"], ["fight", "CONFIRM"]]:
+		notice.text = ""
 	elif command == "facility":
 		match args[0]:
 			"build": notice.text = "已付款开工，后续行动结算推进施工。"
@@ -4002,14 +3999,6 @@ func _build_town_tabs() -> void:
 	theme.set_color("font_hover_color", "TownTab", Color("fff7e6"))
 	for state in ["font_disabled_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
 		theme.set_color(state, "TownTab", Color("f5e6cc"))
-	theme.set_type_variation("TownTabScroll", "HScrollBar")
-	var track := _box("00000000", "00000000", 0, 0)
-	track.set_content_margin(SIDE_TOP, 2.0)
-	track.set_content_margin(SIDE_BOTTOM, 2.0)
-	theme.set_stylebox("scroll", "TownTabScroll", track)
-	for state: String in ["grabber", "grabber_highlight", "grabber_pressed"]:
-		theme.set_stylebox(state, "TownTabScroll", _box("8b6d4a91", "00000000", 1, 0))
-	_town_tab_scroll.get_h_scroll_bar().theme_type_variation = &"TownTabScroll"
 	_build_town_preparation_styles()
 	var tabs := {
 		"chapter": ["旧档案", "旧档案"],
@@ -4037,13 +4026,11 @@ func _build_town_tabs() -> void:
 
 
 func _hide_town_tabs() -> void:
-	_town_tab_scroll.hide()
 	_town_tab_bar.hide()
 
 
 func _show_town_tabs(available: Dictionary) -> void:
 	_town_tab_bar.show()
-	_town_tab_scroll.show()
 	for tab: String in _town_buttons:
 		var entry: Button = _town_buttons[tab]
 		entry.visible = available[tab]
@@ -4052,8 +4039,6 @@ func _show_town_tabs(available: Dictionary) -> void:
 			entry.add_theme_font_size_override("font_size", 21 if settings["大字"] else 17)
 			entry.custom_minimum_size = Vector2(104, 38) if settings["大字"] else Vector2(88, 32)
 			command_buttons["town-" + tab] = entry
-			if entry.disabled:
-				_town_tab_scroll.ensure_control_visible.call_deferred(entry)
 
 
 func _build_town_preparation_styles() -> void:
@@ -6122,12 +6107,17 @@ func _expedition_actions() -> void:
 		_label(actions, "出发需 %d 份补给，现有 %d 份。" % [cost, supply], ALERT, 16)
 	if not blocker.is_empty():
 		_label(actions, blocker + "。可回队伍与装备调整。", ALERT, 16)
-	var route := ordinary_title if selected.is_empty() else "%s讨伐" % selected.name
-	var departure := "前往%s，消耗 %d 份仓库补给。" % [route, cost]
+	var departure: String
 	if selected.get("id") == "MG01":
 		departure = AdoStory.UI["DLG.HUNT_DEPART"] % cost
 	elif selected.get("id") == "MG02":
 		departure = SevStory.UI["DLG.HUNT_DEPART"].format({"supply": cost})
+	elif not selected.is_empty():
+		departure = "前往%s讨伐，消耗 %d 份仓库补给。" % [selected.name, cost]
+	else:
+		var route_summary := "按常规短途路线出发。" if ordinary.is_empty() else \
+			"远征路线 · %s → %s" % [ordinary.start, ordinary.target]
+		departure = "%s\n消耗 %d 份仓库补给。" % [route_summary, cost]
 	if letters.has("departure_matches"):
 		if letters.departure_matches:
 			departure += "\n本趟登记回信委托，接应点在%s。" % letters.target
@@ -7109,19 +7099,17 @@ func _update_combat_actions(snapshot: Dictionary) -> void:
 	_battle_plans.visible = not plans.is_empty()
 	if _battle_plans.visible:
 		_battle_plans.text = "生效方案 · " + "、".join(plans)
-	_battle_rescue.visible = not target.is_empty()
-	if _battle_rescue.visible:
+	var finale_caption := str(finale.get("battle_caption", ""))
+	_battle_rescue.visible = not target.is_empty() or not finale_caption.is_empty()
+	if not finale_caption.is_empty():
+		_battle_rescue.text = finale_caption
+	elif not target.is_empty():
 		_battle_rescue.text = "%s · %d 人 · 最迟第 %d 日" % [target.batch_id, target.member_ids.size(), int(target.deadline)]
 		_battle_rescue.text += "\n待救回  " + "、".join(target.get("member_names", target.member_ids))
+	if _battle_rescue.visible:
 		var px := 21 if settings["大字"] else 16
 		if _battle_rescue.get_theme_font_size("font_size") != px:
 			_battle_rescue.add_theme_font_size_override("font_size", px)
-	if finale.get("stage") == "ADMIN":
-		_battle_rescue.visible = true
-		var countdown: Variant = finale.get("countdown")
-		_battle_rescue.text = "格式化未启动" if countdown == null else "格式化倒计时 · %d 拍" % int(countdown)
-		if finale.get("route") == "B":
-			_battle_rescue.text += " · 接入 %d/%d" % [int(finale.interface_progress), int(finale.interface_required)]
 	_live_battle_log.visible = _battle_log_open
 	_battle_roster.visible = not _battle_log_open
 	command_buttons["battle-log"].text = "关闭战报" if _battle_log_open else "战报"

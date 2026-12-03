@@ -125,7 +125,8 @@ STANCES = {'advance': '推进', 'hold': '固守', 'flank': '包抄', 'evade': '�
 UNIT_NAMES = {'S01': '盾兵', 'S02': '近战兵', 'S03': '弓兵',
               'M01': '护运枪卫', 'M02': '野战药师', 'M03': '弩机匠', 'M04': '雾术师'}
 UNIT_SHORT = {'S01': '盾', 'S02': '战', 'S03': '弓',
-              'M01': '枪', 'M02': '药', 'M03': '弩', 'M04': '雾'}
+              'M01': '枪', 'M02': '药师', 'M03': '弩', 'M04': '雾'}
+COMPANION_NAMES = {'PET-H04': '灰鬃犬'}
 TUTORIAL_BATTLES = ('INTRO-EN01', 'TUT01-ROOT')
 TUTORIAL_PLANS = ('PL01', 'PL02', 'PL05')
 PLAN_ID = r'PL\d{2}'
@@ -312,7 +313,7 @@ def member_view(m):
     from expedition_peril import deployable
     row = {key: m.get(key) for key in ('instance_id', 'unit_id', 'name', 'hp', 'deployed', 'position',
                                       'facing', 'injury_days', 'cost', 'level', 'xp', 'stance', 'erosion')}
-    row['name'] = row['name'] or NAMES.get(row['unit_id'])
+    row['name'] = row['name'] or NAMES.get(row['unit_id']) or COMPANION_NAMES.get(row['unit_id'])
     row['display_name'] = row['name'] or member_label(row['unit_id'], row['instance_id'])
     row['badge'] = member_badge(row['unit_id'], row['instance_id'], row['name'])
     row['max_hp'] = m['stats']['hp']
@@ -331,9 +332,13 @@ def member_label(kind, instance_id):
 
 
 def member_badge(kind, instance_id, name=None):
+    if kind in COMPANION_NAMES:
+        return name or COMPANION_NAMES[kind]
     short = UNIT_SHORT.get(kind)
     suffix = str(instance_id).rsplit('-', 1)[-1] if instance_id else ''
     if short:
+        if kind.startswith('M') and suffix.isdecimal():
+            suffix = suffix.lstrip('0') or '0'
         return f'{short}{suffix}' if suffix else short
     clean = str(name or '').strip()
     if clean and clean != kind and clean not in UNIT_NAMES.values():
@@ -1310,15 +1315,16 @@ def battle_view(game):
                     row['pin_until'] = blocked
         side, kind = actor['side'], actor['kind']
         ordinals[side] += 1
+        name = actor.get('name')
+        if name == kind:
+            name = None
         if side == 'player':
-            p_name = actor.get('name') if actor.get('name') != kind else NAMES.get(kind)
-            row['badge'] = member_badge(kind, actor.get('id', ''), p_name)
+            name = name or NAMES.get(kind) or COMPANION_NAMES.get(kind)
+            row['badge'] = member_badge(kind, actor['id'], name)
+            row['display_name'] = name or UNIT_NAMES.get(kind, '队员')
         else:
             row['badge'] = f'敌{ordinals[side]}'
-        fallback = (UNIT_NAMES.get(kind) or NAMES.get(kind) if side == 'player'
-                    else game.cat.enemy_templates.get(kind, {}).get('name'))
-        row['display_name'] = (actor.get('name') if actor.get('name') != kind else None) or fallback or (
-            '队员' if side == 'player' else '来敌')
+            row['display_name'] = name or game.cat.enemy_templates.get(kind, {}).get('name') or '来敌'
         move_names.update({move['move_id']: move['name'] for move in actor.get('moves', [])
                            if move.get('move_id') and move.get('name')})
         pending = actor.get('pending') or {}
@@ -2379,6 +2385,43 @@ def finale_retry_town(game):
     return checkpoint
 
 
+FINALE_DEMON_CAPTION = '击败初生魔王及护卫。出战的人类全部失去战斗能力时，终战失败。终战无法返城。'
+FINALE_ADMIN_RECEIPT = re.compile(
+    r'([AB])路线：.*；格式化剩余(未启动|\d+)拍；接入(\d+)/(\d+)，执行者([^。]+)。')
+
+
+def finale_executor_name(state, executor_id):
+    from campaign import NAMES
+
+    for roster in ('party', 'home_roster', 'captives', 'memorial', 'escorted'):
+        for member in state.get(roster, ()):
+            if member['instance_id'] == executor_id:
+                kind = member['unit_id']
+                return member.get('name') or NAMES.get(kind) or UNIT_NAMES.get(kind, '随行队员')
+    return NAMES.get(str(executor_id).removeprefix('HERO-'), '随行队员')
+
+
+def finale_admin_caption(route, countdown, progress=0, required=0, executor_name=''):
+    status = '格式化未启动' if countdown is None else f'格式化倒计时 · {countdown} 拍'
+    objective = '击败管理员及护卫。'
+    if route == 'B':
+        objective += (f'\n同一名人类队员在接口（3，5）连续接入 {required} 拍。'
+                      '\n接口有敌人时，可从相邻格接入。')
+        status += f' · 接入 {progress}/{required}\n执行者：{executor_name}'
+    return f'{objective}\n{status}'
+
+
+def finale_admin_record_caption(text, state):
+    # The archived start receipt describes its own battle, not the current clock or party.
+    match = FINALE_ADMIN_RECEIPT.fullmatch(text)
+    if not match:
+        return '击败管理员及护卫。'
+    route, remaining, progress, required, executor_id = match.groups()
+    countdown = None if remaining == '未启动' else int(remaining)
+    name = finale_executor_name(state, executor_id) if route == 'B' else ''
+    return finale_admin_caption(route, countdown, int(progress), int(required), name)
+
+
 def finale_view(game):
     import finale
 
@@ -2424,9 +2467,17 @@ def finale_view(game):
         battle = state['battle']['finale']
         result['countdown'] = battle['remaining']
         result['countdown_limit'] = battle['duration']
-        if battle['route'] == 'B':
-            result['interface_progress'] = battle['channel']['progress']
+        channel = battle['channel']
+        route = battle['route']
+        if route == 'B':
+            result['interface_progress'] = channel['progress']
             result['interface_required'] = battle['channel_ticks']
+        if battle['stage'] == 'DEMON':
+            result['battle_caption'] = FINALE_DEMON_CAPTION
+        else:
+            name = finale_executor_name(state, channel.get('executor') or battle['executor']) if route == 'B' else ''
+            result['battle_caption'] = finale_admin_caption(
+                route, result['countdown'], channel['progress'], battle['channel_ticks'], name)
     if is_town or (run and run['stage'] == 'REGROUP'):
         blocker = ''
         try:
@@ -2647,14 +2698,19 @@ def make_presentation(game, ledger, primary, *, battle_board=None, committed_sav
                             if member['instance_id'] == actor_id), '随行队员')
         text = record['text']
         receipt = record['id'] == 'receipt'
+        command = active.get('proof', {}).get('command') if receipt else None
         if active['id'] == 'quest-MG01-witness' and 'ST-104' not in game.s['campaign']['facts']:
             text = WHISTLE_WITNESS_UNNAMED
         elif receipt and active['id'] == 'research-deliver':
             budget = slice_view['budget']
             text = (f"研究报告已交存，观测站校验片入档。出征与战斗预算为 "
                     f"{budget['expedition']}/{budget['battle']} Cost。可在旧档案查看交付详情。")
-        elif receipt and active.get('proof', {}).get('command') == 'finale retry CONFIRM':
+        elif command == 'finale retry CONFIRM':
             text = '已回到进入终战前的暮汀整备，失败结局已保留。可重新整备，再从「终战整备」进入终战。'
+        elif command == 'finale choice KEEP_SELF':
+            text = FINALE_DEMON_CAPTION
+        elif command == 'finale fight CONFIRM':
+            text = finale_admin_record_caption(text, game.s)
         line = {'speaker': speaker, 'text': text, 'receipt': receipt}
     board = None
     battle = game.s.get('battle')

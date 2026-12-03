@@ -11,6 +11,10 @@ const UI_CHECKS := {
 	"ado-windows": "res://smoke_ado_windows.gd",
 	"sev-windows": "res://smoke_sev_windows.gd",
 	"finale-b-endings": "res://smoke_finale_b_checks.gd",
+	"p0-town-tabs": "res://smoke_p0_blockers.gd",
+	"p0-departure-copy": "res://smoke_p0_blockers.gd",
+	"p0-regional-fields": "res://smoke_p0_fields.gd",
+	"p0-finale-copy": "res://smoke_p0_blockers.gd",
 }
 const FORTRESS_ART_LABELS := {"B1": "watch", "B2": "flank", "G": "keep", "L": "trench"}
 var app: Control
@@ -1088,7 +1092,7 @@ func _check_early_whistle(reopening: bool) -> void:
 		return
 	if app.view.whistle.stage != "done" or not _panel_has("修缮取回 · 支付") \
 			or _panel_has("当前无其他进行中的支线委托") or not app.view.hunt.is_empty() \
-			or app.command_buttons.has("challenge MG01") or app._town_tab_scroll.visible:
+			or app.command_buttons.has("challenge MG01") or app._town_tab_bar.visible:
 		failure = "The completed whistle did not persist, or it unlocked the hunt before the archive"
 		return
 	await _capture("whistle-on-record")
