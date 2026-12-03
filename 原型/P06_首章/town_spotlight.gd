@@ -53,6 +53,7 @@ var _copy: Label
 var _serif: Font
 var _step := ""
 var _target: Control
+var _caption_target: Control
 var _allow_continue := false
 var _reduced := false
 var _large := false
@@ -241,7 +242,16 @@ func _sync_continue() -> void:
 	next_button.mouse_filter = Control.MOUSE_FILTER_STOP if active else Control.MOUSE_FILTER_IGNORE
 
 
+func set_readable_caption(target: Control) -> void:
+	_caption_target = target
+
+
 func _track(delta: float) -> void:
+	var caption := Rect2()
+	if is_instance_valid(_caption_target) and _caption_target.is_visible_in_tree():
+		caption = _caption_target.caption_rect()
+		caption.position += _caption_target.get_global_rect().position
+	_shade_material.set_shader_parameter("caption_rect", Vector4(caption.position.x, caption.position.y, caption.size.x, caption.size.y))
 	var target_rect := _visible_target_rect()
 	var has_target := target_rect.has_area()
 	var has_hole := has_target or _halo_box.has_area()

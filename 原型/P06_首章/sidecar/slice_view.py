@@ -1689,7 +1689,7 @@ def campaign_research_view(game, party):
     elif view['required_level'] == 3 and 'CH2_COMPLETE' not in facts:
         view['blocker'] = '交存阿铎与赛芙的讨伐报告后继续研究。'
     elif level < view['required_level']:
-        view['blocker'] = f"遗迹观测站升至 Lv{view['required_level']} 后继续。"
+        view['blocker'] = f"遗迹观测站升至 {view['required_level']}级后继续。"
     elif view['action'] == 'correlate' and not view['members']:
         view['blocker'] = '请在队伍中安排一名队员后核对记录。'
     elif view['action'] == 'deliver' and ('CH3_BATTLES_COMPLETE' not in facts or 'RESEARCH_TASKS_COMPLETE' not in facts):
@@ -2703,8 +2703,8 @@ def make_presentation(game, ledger, primary, *, battle_board=None, committed_sav
             text = WHISTLE_WITNESS_UNNAMED
         elif receipt and active['id'] == 'research-deliver':
             budget = slice_view['budget']
-            text = (f"研究报告已交存，观测站校验片入档。出征与战斗预算为 "
-                    f"{budget['expedition']}/{budget['battle']} Cost。可在旧档案查看交付详情。")
+            text = (f"研究报告已交存，观测站校验片入档。"
+                    f"出征 Cost {budget['expedition']}、战斗 Cost {budget['battle']}。可在旧档案查看交付详情。")
         elif command == 'finale retry CONFIRM':
             text = '已回到进入终战前的暮汀整备，失败结局已保留。可重新整备，再从「终战整备」进入终战。'
         elif command == 'finale choice KEEP_SELF':

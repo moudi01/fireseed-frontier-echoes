@@ -87,7 +87,7 @@ func present(member: Dictionary, member_name: String, selected: bool, large: boo
 	var state := "留城" if home else ("上阵" if _deployed else "预备")
 	_status_label.text = "旧伤 %d 日" % injury if _injured else state
 	_hp_label.text = "%d/%d" % [hp, maximum]
-	tooltip_text = "%s · %s\nHP %s" % [member_name, state, _hp_label.text]
+	tooltip_text = "%s · %s\n生命 %s" % [member_name, state, _hp_label.text]
 	if _injured:
 		tooltip_text += " · " + _status_label.text
 	text = member_name

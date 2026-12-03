@@ -20,7 +20,7 @@ const STRINGS := {
 	"UI.S02.ERR.FACILITY_LOCKED": "%s尚未开放。%s",
 	"UI.S02.ERR.RES_SHORTAGE": "%s不足（需%d，当前%d）",
 	"UI.S02.TIP.ROSTER_HEADER": "查看留城队员、伤势和随队资格。",
-	"UI.S03.HUD.COST_SUMMARY": "出征Cost %d/%d｜战斗Cost %d/%d",
+	"UI.S03.HUD.COST_SUMMARY": "出征 Cost %d/%d｜战斗 Cost %d/%d",
 	"UI.S03.BTN.AUTO_DEPLOY": "采用建议部署",
 	"UI.S03.DLG.AUTO_DEPLOY": "将按当前预算替换为推荐阵容，是否确认采用建议部署？",
 	"UI.S03.ERR.UNIT_UNAVAILABLE": "当前无法出战（%s）。",
@@ -36,7 +36,7 @@ const STRINGS := {
 	"UI.S04.TIP.OVERLOOK_VIEW_ONLY": "仅到达远眺点或查看远眺图不会留下记录。",
 	"UI.S04.DLG.EXIT_X_READY": "林道与根口两战已胜，远眺点已记录。确认安全归城？",
 	"UI.S04.DLG.EXIT_X_MISSING_D": "尚未在远眺点「观察并记录」，现在归城无法交付侦路。请点「取消」，再点「经根口返回远眺点」补记；直接归城下次须重做两战与观察。",
-	"UI.S05.HUD.DEPLOY_HINT": "点高亮格部署，「旋转朝向」转向（战斗Cost%d/%d）",
+	"UI.S05.HUD.DEPLOY_HINT": "点高亮格部署，「旋转朝向」转向（战斗 Cost %d/%d）",
 	"UI.S05.BTN.PRE_RETREAT": "返回道路",
 	"UI.S05.BTN.START_BATTLE": "确认开战",
 	"UI.S05.HUD.BATTLE_CTRL": "空格暂停/继续｜第%d拍",
@@ -51,21 +51,21 @@ const STRINGS := {
 	"UI.S07.BTN.CHECK_LOG": "请许苇核对调查",
 	"UI.S07.TIP.ST103_REPLAY": "旧日志已核对。可在「旧档案」交存首章调查。",
 	"UI.S07.BTN.SUBMIT_ARCHIVE": "交存调查与旧名册",
-	"UI.S07.DLG.ST104_REWARD": "首章交档完成：获应召印×%d、基础技能书自选权益×1、%s；出征/战斗Cost升至%d/%d，开放工坊与首批讨伐。",
+	"UI.S07.DLG.ST104_REWARD": "首章交档完成：获应召印×%d、基础技能书自选权益×1、%s；出征 Cost 升至%d、战斗 Cost 升至%d，开放工坊与首批讨伐。",
 	"UI.S07.TIP.REPLAY_NO_DUP": "首章档案已交存，当前仅作回看，不再发放奖励。",
 }
 
-const BATTLE_BUDGET_INSUFFICIENT := "战斗Cost不足（余%d／需%d），请先撤下队员。"
+const BATTLE_BUDGET_INSUFFICIENT := "战斗 Cost 不足（余%d／需%d），请先撤下队员。"
 
 const VARIANTS := {
 	"UI.S01.BTN.CONTINUE": {"incompatible": "存档版本不兼容，请改选或开新档"},
 	"UI.S01.HUD.RESUME_OK": {"incompatible": "存档版本不兼容，请改选存档或开新档。"},
 	"UI.S03.HUD.COST_SUMMARY": {
-		"full": "战斗Cost已满（%d/%d），请先取消其他上阵队员",
+		"full": "战斗 Cost 已满（%d/%d），请先取消其他上阵队员",
 		"insufficient": BATTLE_BUDGET_INSUFFICIENT,
 	},
 	"UI.S05.HUD.DEPLOY_HINT": {
-		"full": "战斗Cost已满（%d/%d），请先收回已部署队员。",
+		"full": "战斗 Cost 已满（%d/%d），请先收回已部署队员。",
 		"insufficient": BATTLE_BUDGET_INSUFFICIENT,
 	},
 	"UI.S05.BTN.START_BATTLE": {"empty": "棋盘未部署队员，请点高亮格部署"},

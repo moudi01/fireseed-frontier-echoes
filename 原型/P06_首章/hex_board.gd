@@ -116,6 +116,9 @@ var _contact_badges: Dictionary = {}
 var _danger_cells: Dictionary = {}
 var _danger_areas: Array[Dictionary] = []
 var _drawn_warning_keys: Array[Dictionary] = []
+var _drawn_weak_points: Array[Dictionary] = []
+var _drawn_impacts: Array[Dictionary] = []
+const AnnotationLayout := preload("res://battle_annotation_layout.gd")
 var _pressed_battle_actor := ""
 var _field_art: Texture2D
 var _mirror_court := false
@@ -2038,10 +2041,11 @@ func _draw_overlay() -> void:
 	_draw_danger_ranges(_overlay, true)
 	_draw_locked_edges()
 	_draw_law_target()
-	_draw_weak_points()
 	_draw_support_targets()
 	_draw_movement_previews()
 	_draw_warning_keys()
+	_draw_weak_points()
+	_drawn_impacts.clear()
 	if _battle_mode and not impacts.is_empty() and slice.get("battle_memory", {}).is_empty():
 		_draw_combat_impacts()
 	if slice.get("phase") == "BATTLE" and slice.get("battle_memory", {}).is_empty() and get_viewport().gui_get_hovered_control() == self:
@@ -2611,6 +2615,19 @@ static func impact_text(row: Dictionary) -> String:
 	return "  ".join(parts)
 
 
+func _annotation_obstacles() -> Array[Rect2]:
+	var avoid: Array[Rect2] = []
+	for marker: Dictionary in _unit_markers.values():
+		var extent: Rect2 = marker.get("label_extent", marker.label_box)
+		if extent.has_area():
+			avoid.append(Rect2(marker.label.position + extent.position, extent.size).grow(4.0))
+	return avoid
+
+
+func _annotation_bounds() -> Rect2:
+	return Rect2(Vector2(9, 9), (size - Vector2(18, 26)).max(Vector2.ZERO))
+
+
 func _draw_combat_impacts() -> void:
 	if font == null:
 		return
@@ -2639,13 +2656,11 @@ func _draw_combat_impacts() -> void:
 		cards.append({"priority": priority, "anchor": anchor, "ink": ink,
 			"text": "%s  %s" % [actor.badge, impact_text(impact)]})
 	cards.sort_custom(func(a, b): return a.priority > b.priority)
-	var avoid: Array[Rect2] = []
+	var avoid := _annotation_obstacles()
+	for badge: Dictionary in _drawn_weak_points:
+		avoid.append(badge.box.grow(4.0))
 	for key: Dictionary in _drawn_warning_keys:
 		avoid.append(key.box.grow(4.0))
-	for marker: Dictionary in _unit_markers.values():
-		var extent: Rect2 = marker.get("label_extent", marker.label_box)
-		if extent.has_area():
-			avoid.append(Rect2(marker.label.position + extent.position, extent.size).grow(3.0))
 	var occupied: Array[Rect2] = []
 	for card in cards:
 		if occupied.size() == 3:
@@ -2654,34 +2669,9 @@ func _draw_combat_impacts() -> void:
 		var width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, impact_font_size).x + 14.0
 		var height := float(impact_font_size + 10)
 		var anchor: Vector2 = card.anchor
-		var offsets := [
-			Vector2(-width * 0.5, -height - 10.0),
-			Vector2(12.0, -height - 8.0),
-			Vector2(-width - 12.0, -height - 8.0),
-			Vector2(-width * 0.5, -height * 2.0 - 16.0),
-			Vector2(14.0, -height * 2.0 - 14.0),
-			Vector2(-width - 14.0, -height * 2.0 - 14.0),
-			Vector2(20.0, -height * 0.5),
-			Vector2(-width - 20.0, -height * 0.5),
-		]
-		var chosen := Rect2()
-		var min_overlap := INF
-		for offset: Vector2 in offsets:
-			var point := (anchor + offset).clamp(Vector2(18, 14), (size - Vector2(width + 18, height + 44)).max(Vector2(18, 14)))
-			var box := Rect2(point, Vector2(width, height))
-			if occupied.any(func(prior: Rect2): return prior.grow(3).intersects(box)):
-				continue
-			var overlap := 0.0
-			for obstacle: Rect2 in avoid:
-				if box.intersects(obstacle):
-					var clip := box.intersection(obstacle)
-					overlap += clip.size.x * clip.size.y
-			if overlap == 0.0:
-				chosen = box
-				break
-			if overlap < min_overlap:
-				min_overlap = overlap
-				chosen = box
+		var preferred: Array[Vector2] = [Vector2(-width * 0.5, -height - 10.0),
+			Vector2(12.0, -height - 8.0), Vector2(-width - 12.0, -height - 8.0)]
+		var chosen := AnnotationLayout.place(Vector2(width, height), anchor, _annotation_bounds(), avoid, preferred)
 		if not chosen.has_area():
 			continue
 		var edge: Color = card.ink
@@ -2692,6 +2682,8 @@ func _draw_combat_impacts() -> void:
 		_overlay.draw_string(font, chosen.position + Vector2(7, height - 7), text,
 			HORIZONTAL_ALIGNMENT_LEFT, -1, impact_font_size, edge)
 		occupied.append(chosen)
+		avoid.append(chosen.grow(4.0))
+		_drawn_impacts.append({"box": chosen, "text": text, "anchor": anchor})
 
 
 static func _choir_support(intent: Dictionary) -> bool:
@@ -2916,6 +2908,7 @@ func _draw_movement_arrow(origin: Variant, destination: Variant, ink: Color, das
 
 
 func _draw_weak_points() -> void:
+	_drawn_weak_points.clear()
 	if font == null:
 		return
 	for actor: Dictionary in slice.get("actors", []):
@@ -2934,9 +2927,18 @@ func _draw_weak_points() -> void:
 			ink = Color("afe4ef")
 		var width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, impact_font_size).x + 16.0
 		var point: Vector2 = coordinate_map[cell]
-		var label_pos := Vector2(clampf(point.x - width * 0.5, 7.0, size.x - width - 7.0),
-			maxf(7.0, point.y - 58.0))
-		var badge := Rect2(label_pos, Vector2(width, impact_font_size + 9.0))
+		var avoid := _annotation_obstacles()
+		for key: Dictionary in _drawn_warning_keys:
+			avoid.append(key.box.grow(4.0))
+		for other: Dictionary in _drawn_weak_points:
+			avoid.append(other.box.grow(4.0))
+		var preferred: Array[Vector2] = [Vector2(-width * 0.5, -58.0)]
+		var badge := AnnotationLayout.place(Vector2(width, impact_font_size + 9.0), point, _annotation_bounds(), avoid, preferred)
+		if not badge.has_area():
+			continue
+		var label_pos := badge.position
+		_drawn_weak_points.append({"id": actor.id, "box": badge, "text": text})
+		_overlay.draw_line(point, point.clamp(badge.position, badge.end), Color(ink, 0.65), 1.2, true)
 		_overlay.draw_rect(badge, Color("3e2924", 0.94))
 		_overlay.draw_rect(badge, ink, false, 1.5)
 		_overlay.draw_string(font, label_pos + Vector2(8.0, impact_font_size + 2.0),
@@ -2969,7 +2971,7 @@ func _warning_key_layout() -> Array[Dictionary]:
 	var keys: Array[Dictionary] = []
 	if font == null or _danger_areas.size() < 2:
 		return keys
-	var bounds := Rect2(Vector2(9, 9), size - Vector2(18, 18))
+	var bounds := _annotation_bounds()
 	var height := float(impact_font_size + 7)
 	var label_rects: Array[Rect2] = []
 	var body_rects: Array[Rect2] = []
@@ -3017,7 +3019,7 @@ func _warning_key_layout() -> Array[Dictionary]:
 							continue
 						var score := -22.0 * dir.y - distance * 0.75 + float(item.bonus)
 						if label_rects.any(func(rect: Rect2) -> bool: return box.intersects(rect)):
-							score -= 500.0
+							continue
 						if body_rects.any(func(rect: Rect2) -> bool: return box.intersects(rect)):
 							score -= 180.0
 						var box_center := box.get_center()
@@ -3032,6 +3034,15 @@ func _warning_key_layout() -> Array[Dictionary]:
 							best = score
 							placement = {"id": area.id, "source": area.source, "number": area.number,
 								"box": box, "anchor": anchor, "label": label, "text_width": label_size.x}
+		if placement.is_empty() and not area.paths.is_empty():
+			var anchor: Vector2 = area.paths[0][0]
+			var obstacles: Array[Rect2] = label_rects.duplicate()
+			for key: Dictionary in keys:
+				obstacles.append(key.box.grow(4.0))
+			var box := AnnotationLayout.place(extent, anchor, bounds, obstacles)
+			if box.has_area():
+				placement = {"id": area.id, "source": area.source, "number": area.number,
+					"box": box, "anchor": anchor, "label": label, "text_width": label_size.x}
 		if not placement.is_empty():
 			keys.append(placement)
 	return keys

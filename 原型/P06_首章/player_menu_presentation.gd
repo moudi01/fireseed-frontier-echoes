@@ -69,7 +69,7 @@ func compose(serif: Font, build_id: String) -> void:
 	_seal_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_seal_text.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_seal_text.add_theme_font_override("font", _serif)
-	_seal_text.add_theme_color_override("font_color", Color("25150f"))
+	_seal_text.add_theme_color_override("font_color", Color("eee7d6"))
 	_seal_text.mouse_filter = MOUSE_FILTER_IGNORE
 	_seal.add_child(_seal_text)
 	_seal_text.set_anchors_and_offsets_preset(PRESET_FULL_RECT)

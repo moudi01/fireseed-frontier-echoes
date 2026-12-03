@@ -222,6 +222,8 @@ var settings := DEFAULT_SETTINGS.duplicate()
 var volume := DEFAULT_VOLUME
 var settings_open := false
 var _settings_overlay: SettingsOverlay
+var _battle_menu: FieldQuickMenu
+var _battle_menu_open := false
 var _settings_focus_entered := false
 var _settings_volume_dirty := false
 var opened := false
@@ -344,6 +346,7 @@ var _selected_slot := ""
 var _incompatible_slot := ""
 const PlayerMenuPresentation := preload("res://player_menu_presentation.gd")
 const SettingsOverlay := preload("res://settings_overlay.gd")
+const FieldQuickMenu := preload("res://field_quick_menu.gd")
 var _menu_presentation: PlayerMenuPresentation
 var _menu_buttons: Dictionary = {}
 var _menu_focus_entered := false
@@ -1433,6 +1436,8 @@ func _play_menu_focus() -> void:
 
 func _show_player_menu_after_session() -> void:
 	_suspend_window_input()
+	_battle_menu_open = false
+	_present_battle_menu()
 	_soundscape.scene("")
 	_archive_page.dismiss()
 	if get_tree().process_frame.is_connected(_sync_window_minimize):
@@ -1573,6 +1578,8 @@ func _render() -> void:
 	var started := Time.get_ticks_usec() if profile_panels else 0
 	var previous_actions := actions
 	var phase: String = view.get("phase", "")
+	if phase != "BATTLE":
+		_battle_menu_open = false
 	if _last_rendered_phase == "BATTLE" and phase == "EXPLORE" and _has_pending_postbattle_reward():
 		_explore_postbattle_handoff_pending = _explore_location_key()
 	if not phase.is_empty():
@@ -1663,7 +1670,7 @@ func _render() -> void:
 	board.set_town_presentation(_town_full_bleed, _field_title_font, settings["大字"])
 	board.town_inspection = _town_full_bleed and not _town_event_active() and not _town_drawer_open and not settings_open and not client.busy \
 		and not _town_guide_applies() and view.get("party", []).any(func(member: Dictionary) -> bool: return member.deployed)
-	board.update_board(model if opened else {}, selected_id, save_version, settings["低动态"], settings_open,
+	board.update_board(model if opened else {}, selected_id, save_version, settings["低动态"], settings_open or _battle_menu_open,
 		_show_deployment() or board.town_inspection)
 	if finishing and not _is_battle_finishing():
 		_resume_after_terminal.call_deferred()
@@ -1807,6 +1814,7 @@ func _render() -> void:
 	if phase == "TOWN":
 		_reset_explore_guide_state()
 	_present_battle_guide(show_combat)
+	_present_battle_menu()
 	if settings_open:
 		_present_settings(field and not opening_lines.is_empty())
 	elif (_town_event_active() or _explore_event_active()) and confirmation.is_empty():
@@ -1898,7 +1906,7 @@ func _render_resources(visible_on_screen: bool) -> void:
 		_resource_totals.text = "铜币 %d　结晶 %d　补给 %d　第 %d 日" % [
 			int(resources.copper), int(resources.crystal), int(view.supply), int(view.day)]
 	else:
-		_resource_totals.text = "铜币 %d　结晶 %d　出征 %d/%d　战斗 %d/%d Cost" % [
+		_resource_totals.text = "铜币 %d　结晶 %d　出征 Cost %d/%d　战斗 Cost %d/%d" % [
 			int(resources.copper), int(resources.crystal), int(resources.expedition_used), int(budget.expedition),
 			int(resources.battle_used), int(budget.battle)]
 	var carried: Dictionary = resources.get("carried", {})
@@ -1937,7 +1945,7 @@ func _render_town_shortcuts() -> void:
 			if complete:
 				unavailable = int(view.supply) < int(view.get("departure_cost", 1))
 			entries["departure-gate"] = {"key": "departure-gate", "label": "北门出发",
-				"disabled": unavailable, "guide": guide == "departure-gate"}
+				"disabled": unavailable, "readable": true, "guide": guide == "departure-gate"}
 	board.set_town_shortcuts(entries)
 
 
@@ -2079,6 +2087,7 @@ func _present_town_spotlight(active: bool) -> void:
 		_town_guide_target_button = board._town_buttons.get(building)
 	else:
 		_town_guide_target_button = command_buttons.get(action)
+	_town_spotlight.set_readable_caption(board._town_buttons.get("departure-gate"))
 	_town_spotlight.present(stage_key, _town_guide_target_button, line, speaker, settings["低动态"], settings["大字"], prompt)
 
 
@@ -2640,6 +2649,7 @@ func _explore_panel_actions() -> void:
 				_label(actions, "材料委托 · %s" % _service_cost(contract.materials), INK, 16)
 		"menu":
 			_button("返回布阵" if _contact_shell() else "继续行军", "explore-resume", _explore_hud_action.bind("explore-close"))
+			_button("设置", "settings", _show_settings)
 			_button("返回主菜单", "return-menu", _return_to_menu)
 
 
@@ -3070,9 +3080,9 @@ func _add_explore_protection_choices(choices: Array, case: Dictionary) -> void:
 		_add_explore_choice(choices, label, case["return"], _day_consequence(detail), blocker)
 	if case.get("action") == "escort" and not case.has("transit") and blocker.is_empty():
 		for member: Dictionary in case.get("leaders", []):
-			var detail := "%s离队护送%s，%d Cost 仍计入本趟。在%s交接，结算时护送者回留城名册。\n%s" % [
+			var detail := "%s离队护送%s，出征 Cost %d 仍计入本趟。在%s交接，结算时护送者回留城名册。\n%s" % [
 				_name(member), case.subject, int(member.cost), case.receiver, route_text]
-			_add_explore_choice(choices, "派出护送 · %s（%d Cost）" % [_name(member), int(member.cost)], member.escort, detail)
+			_add_explore_choice(choices, "派出护送 · %s（出征 Cost %d）" % [_name(member), int(member.cost)], member.escort, detail)
 		for member: Dictionary in case.get("deployed", []):
 			_add_explore_choice(choices, "转为预备 · " + _name(member), ["deploy", member.instance_id, "off"], "")
 	var trade: Dictionary = case.get("trade", {})
@@ -4618,7 +4628,7 @@ func _town_recruit_actions() -> void:
 		"M03": "远程输出 · 弩矢对敌", "M04": "术法支援 · 远程控场"}
 	_label(detail, chosen.name, GOLD, 26)
 	_label(detail, roles.get(chosen.id, "远征佣兵"), INK, 17)
-	_label(detail, "Lv1 · 出征与战斗 Cost %d · 射程 %d 格" % [int(chosen.cost), int(chosen.range)], INK, 16)
+	_label(detail, "1级 · 出征 Cost %d · 战斗 Cost %d · 射程 %d 格" % [int(chosen.cost), int(chosen.cost), int(chosen.range)], INK, 16)
 	var stats := PackedStringArray()
 	for stat: String in GEAR_STATS:
 		if not chosen.stats.has(stat):
@@ -4635,7 +4645,7 @@ func _town_recruit_actions() -> void:
 	_label(detail, "新成员加入留城名册，可从名册编入随队。", MUTED, 16)
 	var price := int(chosen.price)
 	var enlist := _input_action("招募 · %d 铜" % price, "recruit", [chosen.id],
-		"支付 %d 铜招募%s。新人 Lv1，入留城名册，出征 Cost %d。" % [price, chosen.name, int(chosen.cost)],
+		"支付 %d 铜招募%s。新人 1级，入留城名册，出征 Cost %d。" % [price, chosen.name, int(chosen.cost)],
 		copper >= price, detail)
 	_style_town_action(enlist, "TownDepart", 16, 40.0)
 	if copper < price:
@@ -4768,7 +4778,7 @@ func _chapter_actions() -> void:
 		_label(actions, chapter.review_exchange, MUTED, 16)
 		var next_budget: Dictionary = chapter.archive_budget
 		_input_action(ChapterCopy.text("UI.S07.BTN.SUBMIT_ARCHIVE"), "quest", ["archive", "CONFIRM"],
-			"完成首章\n出征预算 %d → %d Cost\n战斗预算 %d → %d Cost\n应召印 ×%d\n基础技能书自选权益 ×1\n任务物品「%s」" % [
+			"完成首章\n出征 Cost %d → %d\n战斗 Cost %d → %d\n应召印 ×%d\n基础技能书自选权益 ×1\n任务物品「%s」" % [
 				int(view.budget.expedition), int(next_budget.expedition), int(view.budget.battle), int(next_budget.battle),
 				int(chapter.archive_seals), chapter.archive_item])
 	else:
@@ -4792,7 +4802,7 @@ func _chapter_actions() -> void:
 			_label(actions, dialogue, INK, 16)
 			_label(actions, ChapterCopy.whistle_tip(stage, int(whistle.price)), MUTED, 16)
 		var current_budget: Dictionary = view.budget
-		_label(actions, "当前出征预算 %d Cost · 战斗预算 %d Cost" % [
+		_label(actions, "当前出征 Cost %d · 战斗 Cost %d" % [
 			int(current_budget.expedition), int(current_budget.battle)], MUTED, 16)
 		var selected: Dictionary = chapter.get("book_selected", {})
 		if not selected.is_empty():
@@ -4842,7 +4852,7 @@ func _chapter_history(chapter: Dictionary) -> void:
 		if record.id == "ST-104":
 			var budget: Dictionary = chapter.archive_budget
 			var details := PackedStringArray([record.text,
-				"交档后出征预算 %d Cost · 战斗预算 %d Cost" % [int(budget.expedition), int(budget.battle)],
+				"交档后出征 Cost %d · 战斗 Cost %d" % [int(budget.expedition), int(budget.battle)],
 				"首交发放应召印 ×%d" % int(chapter.archive_seals)])
 			if chapter.choice_granted:
 				details.append("登记基础技能书自选权益 ×1")
@@ -5305,11 +5315,11 @@ func _research_rewards(reward: Dictionary) -> void:
 
 
 func _research_actions(research: Dictionary) -> void:
-	_label(actions, "遗迹观测站 · Lv%d" % int(research.level), GOLD, 24)
+	_label(actions, "遗迹观测站 · %d级" % int(research.level), GOLD, 24)
 	_label(actions, "研究材料 · %s" % "、".join(research.fragments), INK, 17)
 	if research.delivered:
 		_label(actions, "ST-303 已交付 · 第三章完成", INK, 17)
-		_label(actions, "出征预算 %d Cost · 战斗预算 %d Cost" % [int(view.budget.expedition), int(view.budget.battle)], MUTED, 16)
+		_label(actions, "出征 Cost %d · 战斗 Cost %d" % [int(view.budget.expedition), int(view.budget.battle)], MUTED, 16)
 		_agla_research_actions(research.agla)
 		_research_rewards(research.reward)
 		return
@@ -5406,7 +5416,7 @@ func _finale_preparation(finale: Dictionary) -> void:
 	if finale.agla_carried:
 		_label(actions, "携带 Agla 时，管理员战需要完成接入。", MUTED, 16)
 	var budget: Dictionary = finale.budget
-	_label(actions, "整备后出征预算 %d Cost · 战斗预算 %d Cost" % [int(budget.expedition), int(budget.battle)], MUTED, 16)
+	_label(actions, "整备后出征 Cost %d · 战斗 Cost %d" % [int(budget.expedition), int(budget.battle)], MUTED, 16)
 	if agla.seal_pending:
 		_label(actions, "封存提议待确认。封存后预选路线 A，只接管虚拟世界，肉身继续沉睡。随后需重新确认终战整备。", ALERT, 16)
 		_input_action("取消封存提议", "finale", ["cancel"])
@@ -5428,7 +5438,7 @@ func _finale_preparation(finale: Dictionary) -> void:
 		if member.deployed:
 			var items: Array = worn.get(member.instance_id, [])
 			var loadout := " · " + "、".join(items.map(func(item: Dictionary): return item.name)) if not items.is_empty() else ""
-			_label(actions, "%s · %d/%d HP%s" % [_name(member), int(member.hp), int(member.max_hp), loadout], MUTED, 16)
+			_label(actions, "%s · 生命 %d/%d%s" % [_name(member), int(member.hp), int(member.max_hp), loadout], MUTED, 16)
 	_button("收起敌阵预览" if finale_preview_open else "查看两战敌阵", "finale-preview", _toggle_finale_preview)
 	if finale_preview_open:
 		for fight: Dictionary in finale.previews:
@@ -5440,7 +5450,7 @@ func _finale_preparation(finale: Dictionary) -> void:
 					if int(move.range) > 0 and int(move.range) < 99:
 						description += " · 射程 %d" % int(move.range)
 					skills.append(description)
-				_label(actions, "%s · %d HP
+				_label(actions, "%s · 生命 %d
 %s" % [unit.name, int(unit.hp), "、".join(skills)], MUTED, 16)
 		_label(actions, "管理员生命降至 25% 时启动格式化倒计时。", MUTED, 16)
 	if finale.preparation_stale:
@@ -5488,11 +5498,11 @@ func _finale_regroup(finale: Dictionary) -> void:
 		var id: String = member.instance_id
 		var available: bool = member.deployable and int(member.injury_days) == 0
 		var status := ("上阵" if member.deployed else "预备") if available else "失能"
-		_button("%s · %s · %d/%d HP" % [_name(member), status, int(member.hp), int(member.max_hp)],
+		_button("%s · %s · 生命 %d/%d" % [_name(member), status, int(member.hp), int(member.max_hp)],
 			"member-" + id, _choose_member.bind(id), available)
 		if finale.fatigue.has(id):
 			var receipt: Dictionary = finale.fatigue[id]
-			_label(actions, "后备损耗 · %d → %d HP" % [int(receipt.before), int(receipt.after)], MUTED, 16)
+			_label(actions, "后备损耗 · %d → 生命 %d" % [int(receipt.before), int(receipt.after)], MUTED, 16)
 		if id == selected_id and available:
 			_input_action("撤下部署" if member.deployed else "加入部署", "finale",
 				["deploy", id, "off" if member.deployed else "on"])
@@ -5537,13 +5547,13 @@ func _toggle_ending_archive() -> void:
 func _construction_status(project: Dictionary) -> String:
 	var order: Dictionary = project.get("order", {})
 	if not order.is_empty():
-		return "Lv%d %s · %d/%d" % [int(order.target), "暂停" if order.paused else "在建", int(order.progress), int(order.required)]
+		return "%d级 %s · %d/%d" % [int(order.target), "暂停" if order.paused else "在建", int(order.progress), int(order.required)]
 	if project.has("legacy_remaining"):
-		return "Lv1 在建 · 还需 %d 次结算" % int(project.legacy_remaining)
+		return "1级 在建 · 还需 %d 次结算" % int(project.legacy_remaining)
 	if int(project.level) > 0:
 		if project.has("quote"):
-			return "Lv%d · 查看 Lv%d 报价" % [int(project.level), int(project.quote.target)]
-		return "Lv%d 已竣工" % int(project.level)
+			return "%d级 · 查看 %d级 报价" % [int(project.level), int(project.quote.target)]
+		return "%d级 已竣工" % int(project.level)
 	var quote: Dictionary = project.quote
 	return "%d 铜 · %d 公共结晶" % [int(quote.paid.copper), int(quote.paid.crystal)] if quote.blocker.is_empty() else quote.blocker
 
@@ -5693,7 +5703,7 @@ func _construction_detail(project: Dictionary, next_id: String, detail: VBoxCont
 		var crystal := int(quote.paid.crystal)
 		var required := int(quote.required)
 		var target := int(quote.target)
-		_label(detail, "Lv%d 工期 · %d 次行动结算" % [target, required], Color("b4a18b"), 15)
+		_label(detail, "%d级 工期 · %d 次行动结算" % [target, required], Color("b4a18b"), 15)
 		if not quote.blocker.is_empty():
 			var blocker := str(quote.blocker)
 			if project.key == "armory" and not view.get("chapter", {}).get("archived", false):
@@ -5701,7 +5711,7 @@ func _construction_detail(project: Dictionary, next_id: String, detail: VBoxCont
 			_label(detail, blocker, ALERT, 16)
 		_label(detail, "所需 · %d 铜 · %d 公共结晶" % [copper, crystal], GOLD, 17)
 		var build := _input_action("开始施工", "facility", ["build", project.key, str(target), next_id, "CONFIRM"],
-			"建设%s Lv%d。支付 %d 铜和 %d 公共结晶。\n开工不耗日，%d 次后续行动结算后竣工。" % [project.name, target, copper, crystal, required],
+			"建设%s %d级。支付 %d 铜和 %d 公共结晶。\n开工不耗日，%d 次后续行动结算后竣工。" % [project.name, target, copper, crystal, required],
 			quote.blocker.is_empty(), detail)
 		_style_town_action(build, "TownDepart", 18, 41.0)
 	if int(project.level) > 0 and project.key in ["barracks", "armory"]:
@@ -6838,7 +6848,7 @@ func _protection_transfer_actions(case: Dictionary, clear: bool) -> void:
 	var trade_key := str(case.id).to_lower() + "-trade"
 	if case.has("transit"):
 		var transit: Dictionary = case.transit
-		_label(actions, "%s在护送途中，%s尚未接收。%d Cost 仍计入本趟。" %
+		_label(actions, "%s在护送途中，%s尚未接收。出征 Cost %d 仍计入本趟。" %
 			[transit.leader, case.receiver, int(transit.cost)], INK, 16)
 		_protection_command("完成接收站交接", case.receive,
 			"沿已清道路把%s交给%s，完成后余队可以继续远征。\n%s" %
@@ -6866,8 +6876,8 @@ func _protection_transfer_actions(case: Dictionary, clear: bool) -> void:
 
 func _protection_leader_actions(case: Dictionary, leaders: Array, deployed: Array, path_text: String) -> void:
 	for member: Dictionary in leaders:
-		_protection_command("派出护送 · %s（%d Cost）" % [_name(member), int(member.cost)], member.escort,
-			"%s离队护送%s，%d Cost 仍计入本趟。\n抵达%s后确认交接，远征结算时护送者回留城名册。\n%s" %
+		_protection_command("派出护送 · %s（出征 Cost %d）" % [_name(member), int(member.cost)], member.escort,
+			"%s离队护送%s，出征 Cost %d 仍计入本趟。\n抵达%s后确认交接，远征结算时护送者回留城名册。\n%s" %
 			[_name(member), case.subject, int(member.cost), case.receiver, path_text])
 	if not deployed.is_empty():
 		_label(actions, "也可从已部署队员中撤下一人，再指派护送。", MUTED, 16)
@@ -7143,7 +7153,7 @@ func _update_combat_actions(snapshot: Dictionary) -> void:
 
 func _can_toggle_playback() -> bool:
 	return client != null and not client.blocked and not _close_after_save and opened and not _playback_battle.is_empty() \
-		and view.get("battle_memory", {}).is_empty() and not settings_open and not captions_open and confirmation.is_empty()
+		and view.get("battle_memory", {}).is_empty() and not _battle_menu_open and not settings_open and not captions_open and confirmation.is_empty()
 
 
 func _toggle_playback() -> void:
@@ -8258,7 +8268,7 @@ func _town_selected_deployment(member: Dictionary, cells: Array, home: bool, par
 	body.add_child(overview)
 	overview.add_child(TownRosterRow.selected_identity(member, _name(member), large, ui_font))
 	var xp := int(member.get("next_xp", 0))
-	var xp_text := "Lv%d · 经验 %d/%d" % [int(member.level), int(member.xp), xp] if xp > 0 else "Lv%d · 满级" % int(member.level)
+	var xp_text := "%d级 · 经验 %d/%d" % [int(member.level), int(member.xp), xp] if xp > 0 else "%d级 · 满级" % int(member.level)
 	var progress := _label(overview, xp_text, GOLD, 14 if large else 12)
 	progress.autowrap_mode = TextServer.AUTOWRAP_OFF
 	progress.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -8311,7 +8321,7 @@ func _town_selected_deployment(member: Dictionary, cells: Array, home: bool, par
 
 func _town_member_stats(member: Dictionary) -> String:
 	var stats: Dictionary = member.get("stats", {})
-	var values := PackedStringArray(["HP %d/%d" % [int(member.hp), int(member.max_hp)], "Cost %d" % int(member.cost)])
+	var values := PackedStringArray(["生命 %d/%d" % [int(member.hp), int(member.max_hp)], "出征 Cost %d · 战斗 Cost %d" % [int(member.cost), int(member.cost)]])
 	for key: String in ["physical_attack", "magic_attack", "healing_power"]:
 		if int(stats.get(key, 0)) > 0:
 			values.append("%s %d" % [GEAR_STATS[key], int(stats[key])])
@@ -8437,7 +8447,7 @@ func _deployment_budget_hint(member_id: String) -> String:
 func _selected_deployment(member: Dictionary, cells: Array) -> void:
 	var advanced: bool = view.get("complete", false)
 	if advanced:
-		_label(actions, "Lv%d · 生命 %d/%d" % [int(member.level), int(member.hp), int(member.max_hp)], MUTED, 15)
+		_label(actions, "%d级 · 生命 %d/%d" % [int(member.level), int(member.hp), int(member.max_hp)], MUTED, 15)
 	var can_deploy: bool = member.deployable and int(member.injury_days) == 0
 	var budget_hint := _deployment_budget_hint(member.instance_id)
 	var deploy_button := _input_action("撤下部署" if member.deployed else "加入部署", "deploy",
@@ -8830,6 +8840,38 @@ func _replay_opening() -> void:
 	_render()
 
 
+func _open_battle_menu() -> void:
+	if client.busy or client.blocked or not confirmation.is_empty():
+		return
+	_battle_menu_open = true
+	_battle_timer.stop()
+	focus_key = "field-resume"
+	_render()
+
+
+func _close_battle_menu() -> void:
+	_battle_menu_open = false
+	focus_key = "combat-playback"
+	_render()
+
+
+func _present_battle_menu() -> void:
+	if _battle_menu_open and _battle_menu == null:
+		var layer := CanvasLayer.new()
+		layer.layer = 9
+		add_child(layer)
+		_battle_menu = FieldQuickMenu.new()
+		layer.add_child(_battle_menu)
+		_battle_menu.compose(_field_title_font)
+		_battle_menu.resume_requested.connect(_close_battle_menu)
+		_battle_menu.settings_requested.connect(_show_settings)
+		_battle_menu.return_menu_requested.connect(_return_to_menu)
+	if _battle_menu != null:
+		_battle_menu.present(_battle_menu_open and not settings_open, settings["大字"])
+	if _battle_menu_open and not settings_open:
+		command_buttons = _battle_menu.buttons
+
+
 func _present_settings(can_replay: bool) -> void:
 	if _settings_overlay == null:
 		var layer := CanvasLayer.new()
@@ -8872,7 +8914,7 @@ func _dismiss_settings(immediate := false) -> void:
 
 func _close_settings() -> void:
 	_dismiss_settings()
-	focus_key = "cancel" if not confirmation.is_empty() else "settings"
+	focus_key = "field-settings" if _battle_menu_open else ("cancel" if not confirmation.is_empty() else "settings")
 	_render()
 
 
@@ -8962,6 +9004,8 @@ func _load_settings() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _battle_menu_open and not settings_open:
+		return
 	if _explore_event_active():
 		if _explore_event.handle_key(event):
 			get_viewport().set_input_as_handled()
@@ -9052,6 +9096,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	if settings_open:
 		_close_settings()
+	elif _battle_menu_open:
+		_close_battle_menu()
 	elif _opening_intro_active:
 		_finish_opening_intro()
 	elif _opening_full_bleed:
@@ -9072,6 +9118,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_explore_hud_action("explore-menu")
 		else:
 			_explore_hud_action("explore-close")
+	elif view.get("phase") == "BATTLE" and view.get("battle_memory", {}).is_empty():
+		_open_battle_menu()
 	elif _first_expedition_open and command_buttons.has("first-expedition-back"):
 		_toggle_first_expedition()
 	elif finale_terms_open and command_buttons.has("finale-terms"):

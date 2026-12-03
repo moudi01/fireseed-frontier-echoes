@@ -61,6 +61,7 @@ var _entry_age_at_close := 0.0
 var _thumb_scale := 1.0
 var _unit := 1.0
 var _focus_key := ""
+var _drawn_hint_boxes: Array[Rect2] = []
 var _focus_y := float(RowCenters[0])
 var _focus_from := float(RowCenters[0])
 var _focus_age := FocusSeconds
@@ -588,6 +589,7 @@ func _at_defaults() -> bool:
 
 
 func _draw_hints() -> void:
+	_drawn_hint_boxes.clear()
 	var x := -27.0
 	var y := -23.0 if _large else -20.0
 	var px := 19 if _large else 17
@@ -598,12 +600,12 @@ func _draw_hints() -> void:
 		_text(_hints, label, Vector2(x, y), px, Color("c6b69a"), _opacity, HORIZONTAL_ALIGNMENT_RIGHT)
 		x -= _serif.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x + 6.0
 		var key: String = keys[index]
-		var boxed := index < 2
-		var key_px := px - 3 if boxed else px
+		var key_px := px - 3
 		_text(_hints, key, Vector2(x - 3.0, y), key_px, Ivory, _opacity * 0.95, HORIZONTAL_ALIGNMENT_RIGHT)
 		var width := _serif.get_string_size(key, HORIZONTAL_ALIGNMENT_LEFT, -1, key_px).x + 6.0
-		if boxed:
-			_hints.draw_rect(Rect2(x - width, y - 10.0, width, 20.0), _tint(Bronze, _opacity * 0.68), false, 1.0)
+		var box := Rect2(x - width, y - 10.0, width, 20.0)
+		_drawn_hint_boxes.append(box)
+		_hints.draw_rect(box, _tint(Bronze, _opacity * 0.68), false, 1.0)
 		x -= width + 14.0
 
 

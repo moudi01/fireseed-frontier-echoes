@@ -2,6 +2,9 @@ extends Node
 
 const Measurement = preload("res://measure.gd")
 const UI_CHECKS := {
+	"vs-field-menu": "res://smoke_vs_ui.gd",
+	"vs-town-copy": "res://smoke_vs_ui.gd",
+	"vs-battle-labels": "res://smoke_vs_ui.gd",
 	"settings-dialog": "res://smoke_dialog_checks.gd",
 	"opening-flow": "res://smoke_dialog_checks.gd",
 	"explore-march-ui": "res://smoke_march_checks.gd",

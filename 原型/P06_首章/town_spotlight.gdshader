@@ -8,6 +8,7 @@ uniform float ellipse_weight = 0.0;
 uniform float ring_strength = 0.9;
 uniform float shade_strength = 0.72;
 uniform bool has_target = false;
+uniform vec4 caption_rect = vec4(0.0);
 uniform bool ring_only = false;
 
 float hole_edge(vec2 point) {
@@ -33,6 +34,12 @@ void fragment() {
 		if (has_target) {
 			float edge = hole_edge(UV * surface_size - center);
 			shade *= smoothstep(-10.0, 11.0, edge);
+		}
+		if (caption_rect.z > 0.0) {
+			vec2 pixel = UV * surface_size;
+			vec2 edge = min(pixel - caption_rect.xy, caption_rect.xy + caption_rect.zw - pixel);
+			float readable = smoothstep(0.0, 5.0, min(edge.x, edge.y));
+			shade = mix(shade, min(shade, 0.14), readable);
 		}
 		COLOR = vec4(ink, shade);
 	}

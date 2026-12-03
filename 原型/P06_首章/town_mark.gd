@@ -10,6 +10,7 @@ var _mode := ""
 var _hint := ""
 var _tip := ""
 var _large := false
+var _readable := false
 var _reduced := false
 var _hover := 0.0
 var _pulse := 0.0
@@ -50,6 +51,7 @@ func present(entry: Dictionary, title_font: Font, large: bool, reduced: bool) ->
 		_tip_alpha = 0.0
 	_title_font = title_font
 	_large = large
+	_readable = entry.get("readable", false)
 	_reduced = reduced
 	_hint = next_hint
 	_mode = "guide" if entry.get("guide", false) else ("locked" if not _hint.is_empty() else "")
@@ -108,14 +110,14 @@ func _draw() -> void:
 	if _title_font == null or text.is_empty():
 		return
 	var px := 25 if _large else 21
-	var dim := 0.45 if disabled or _mode == "locked" else 1.0
+	var dim := (0.80 if _readable else 0.45) if disabled or _mode == "locked" else 1.0
 	var lift := 0.0 if _reduced else _hover * 3.0
 	var center := size.x * 0.5
 	var baseline := float(px) - lift
 	var has_gem := _mode == "guide"
 	var half_ink := _title_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x * 0.5
 	var plaque_w := half_ink * 2.0 + (61.0 if has_gem else 46.0)
-	var opacity := (0.78 + _hover * 0.17) * dim
+	var opacity := 0.96 if _readable else (0.78 + _hover * 0.17) * dim
 	draw_texture_rect(_smoke, Rect2(center - plaque_w * 0.5, -6.0 - lift, plaque_w, px + 16),
 		false, Color(1.0, 1.0, 1.0, opacity))
 	var shift := 11.0 if has_gem else 0.0
@@ -136,6 +138,12 @@ func _draw() -> void:
 	if _tip_alpha > 0.0:
 		var tip_y := -16.0 if _reduced else -11.0 - _tip_alpha * 5.0
 		_caption(_tip, tip_y, 17 if _large else 15, _tip_alpha)
+
+
+func caption_rect() -> Rect2:
+	var px := 25 if _large else 21
+	var width := _title_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x
+	return Rect2((size.x - width) * 0.5 - 16.0, -6.0, width + 32.0, px + 16.0)
 
 
 func _caption(copy: String, baseline: float, px: int, alpha: float) -> void:
