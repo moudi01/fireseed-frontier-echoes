@@ -1247,7 +1247,7 @@ def battle_view(game):
                                                                                'interface_channel')
         summon_event = boss_kind == 'ADMIN' and name == 'admin_minion_summoned'
         charge_moved = boss_kind == 'EN02' and name == 'charge_move'
-        if name not in ('move', 'basic_start', 'hit', 'down', 'guard_redirect', 'shared_shield') and not (
+        if name not in ('move', 'basic_start', 'hit', 'down', 'guard_redirect', 'shared_shield', 'heal', 'private_shield') and not (
                 spear_event or en01_event or infantry_event or hero_event or ado_event or sev_event
                 or general_event or mimic_started or skill_heal or mist_delay or enemy_event or bone_guard
                 or edge_event or law_event or formatting_event or summon_event or charge_moved

@@ -1,6 +1,7 @@
 extends Control
 
 signal geometry_ready
+signal window_visibility_changed(hidden: bool)
 
 const Profiles = preload("res://actor_profiles.gd")
 const Actor = Profiles.Actor
@@ -33,6 +34,8 @@ const SaltCrossingKit = preload("res://salt_crossing_kit.gd")
 const ForgeCrossingKit = preload("res://forge_crossing_kit.gd")
 const CitadelRingKit = preload("res://citadel_ring_kit.gd")
 const FortressKit = preload("res://fortress_kit.gd")
+const BattleRenderProfile = preload("res://battle_render_profile.gd")
+const BattleHitFlash = preload("res://battle_hit_flash.gdshader")
 signal explore_pose(center: Vector2)
 signal explore_arrived
 signal explore_pipeline_ready
@@ -129,6 +132,13 @@ var travel_library: AnimationLibrary
 var is_ready := false
 var focused_pause := false
 var window_hidden := false
+var battle_vfx_contacts: Dictionary = {}
+var battle_render_profile_active := false
+var _environment: Environment
+var _key_light: DirectionalLight3D
+var _rim_light: DirectionalLight3D
+var _hit_flash_material: ShaderMaterial
+var _hit_holds: Dictionary = {}
 var timers: Array[Tween] = []
 var warmup_pawn: Node3D
 var ado_prepared: Node3D
@@ -189,16 +199,17 @@ func _ready() -> void:
 	add_child(display)
 	display.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	var fill := WorldEnvironment.new()
-	fill.environment = Environment.new()
-	fill.environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	fill.environment.ambient_light_color = Color("aabec3")
-	fill.environment.ambient_light_energy = 0.65
+	_environment = Environment.new()
+	_environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	fill.environment = _environment
 	viewport_3d.add_child(fill)
-	var light := DirectionalLight3D.new()
-	light.rotation_degrees = Vector3(-54, -37, 0)
-	light.light_color = Color("ffe6bb")
-	light.light_energy = 0.95
-	viewport_3d.add_child(light)
+	_key_light = DirectionalLight3D.new()
+	_rim_light = DirectionalLight3D.new()
+	BattleRenderProfile.configure(_environment, _key_light, _rim_light, false)
+	viewport_3d.add_child(_key_light)
+	viewport_3d.add_child(_rim_light)
+	_hit_flash_material = ShaderMaterial.new()
+	_hit_flash_material.shader = BattleHitFlash
 	camera = Camera3D.new()
 	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
 	viewport_3d.add_child(camera)
@@ -690,6 +701,7 @@ func _freeze_paused_board() -> void:
 func set_window_hidden(value: bool) -> void:
 	if value != window_hidden:
 		window_hidden = value
+		window_visibility_changed.emit(value)
 		_schedule_board_draw()
 		_schedule_ado_preview_draw()
 		if not window_hidden:
@@ -748,6 +760,9 @@ func _yaw(direction: Vector3) -> float:
 
 
 func clear_battle() -> void:
+	set_battle_hit_holds([])
+	set_battle_render_active(false)
+	battle_vfx_contacts.clear()
 	if battle_id.is_empty():
 		return
 	for timer in timers:
@@ -776,6 +791,7 @@ func clear_battle() -> void:
 
 
 func apply(snapshot: Dictionary, restore: bool, deployment: Array = [], enemies: Array = []) -> void:
+	battle_vfx_contacts = {}
 	if not is_ready or warmup_pawn != null:
 		return
 	if snapshot.is_empty():
@@ -1228,6 +1244,61 @@ func head_pixel(id: String) -> Vector2:
 	return camera.unproject_position(pawn.global_position + Vector3.UP * height)
 
 
+func battle_actor_center(id: String) -> Vector2:
+	if not actors.has(id):
+		return Vector2.INF
+	return foot_pixel(id).lerp(head_pixel(id), 0.62)
+
+
+func set_battle_render_active(active: bool) -> void:
+	if _environment == null or active == battle_render_profile_active:
+		return
+	battle_render_profile_active = active
+	BattleRenderProfile.configure(_environment, _key_light, _rim_light, active)
+	_schedule_board_draw()
+
+
+func set_battle_hit_holds(ids: Array[String]) -> void:
+	for id: String in _hit_holds.keys():
+		if not ids.has(id):
+			var hold: Dictionary = _hit_holds[id]
+			if is_instance_valid(hold.player):
+				hold.player.speed_scale = hold.speed
+			if is_instance_valid(hold.mesh) and hold.mesh.material_overlay == _hit_flash_material:
+				hold.mesh.material_overlay = null
+			_hit_holds.erase(id)
+	for id: String in ids:
+		if _hit_holds.has(id) or not actors.has(id):
+			continue
+		var token: Dictionary = actors[id]
+		var pawn: Node3D = token.node
+		var player: AnimationPlayer = pawn.player
+		# Only the rendered skeleton holds. Board movement, event clocks and tweens keep running.
+		var speed := player.speed_scale if player != null else 1.0
+		if player != null:
+			player.speed_scale = 0.0
+		if not token.has("hit_flash_mesh"):
+			token["hit_flash_mesh"] = _select_hit_flash_mesh(pawn)
+		var mesh: MeshInstance3D = token.hit_flash_mesh
+		if is_instance_valid(mesh) and mesh.material_overlay == null:
+			mesh.material_overlay = _hit_flash_material
+		_hit_holds[id] = {"player": player, "speed": speed, "mesh": mesh}
+
+
+static func _select_hit_flash_mesh(pawn: Node3D) -> MeshInstance3D:
+	var largest := 0.0
+	var selected: MeshInstance3D
+	for mesh: MeshInstance3D in pawn.find_children("*", "MeshInstance3D", true, false):
+		if mesh.mesh == null or mesh.mesh.get_surface_count() > 4 or not mesh.is_visible_in_tree():
+			continue
+		var extent := mesh.get_aabb().size * mesh.global_basis.get_scale()
+		var area := extent.length_squared()
+		if area > largest:
+			largest = area
+			selected = mesh
+	return selected
+
+
 func _update_actor(row: Dictionary, restore: bool, preview := false, relocated := {}) -> void:
 	var attachment_timing: Dictionary = {}
 	if not actors.has(row.id):
@@ -1504,7 +1575,7 @@ func _index_beat(events: Array[Dictionary], rows: Dictionary) -> BattleBeat:
 		var move_id := str(event.get("move", ""))
 		match event.type:
 			"down":
-				beat.downs[event.actor] = event
+				beat.downs[event.actor] = event.duplicate()
 			"charge_move":
 				if kind == "EN02":
 					beat.charges[event.action_id] = event
@@ -1542,6 +1613,7 @@ func _animate(events: Array[Dictionary], by_id: Dictionary, finished: bool, relo
 	for event in events:
 		_play_weapon_event(event, beat)
 	var spear_marks := _spear_events(events, by_id, beat.downs, beat.contacts, finished)
+	battle_vfx_contacts = beat.contacts
 	var guards := _play_guard_events(events, beat)
 	var reactions := _mark_hits(events, beat, spear_marks, guards)
 	_mark_cast_delays(events, beat)

@@ -216,7 +216,8 @@ var _soundscape: Node
 var _audio_revision := -1
 var _input_receipt_cue := ""
 var save_version := -1
-const DEFAULT_SETTINGS := {"音效": true, "音乐": true, "静音": false, "大字": false, "低动态": false, "战斗数字": true}
+const DEFAULT_SETTINGS := {"音效": true, "音乐": true, "静音": false, "大字": false, "低动态": false,
+	"战斗数字": true, "技能特写演出": true}
 const DEFAULT_VOLUME := 100
 var settings := DEFAULT_SETTINGS.duplicate()
 var volume := DEFAULT_VOLUME
@@ -1436,6 +1437,7 @@ func _play_menu_focus() -> void:
 
 func _show_player_menu_after_session() -> void:
 	_suspend_window_input()
+	board.reset_battle_presentation()
 	_battle_menu_open = false
 	_present_battle_menu()
 	_soundscape.scene("")
@@ -1556,6 +1558,8 @@ func _refresh_action_scroll_bounds() -> void:
 
 
 func _render() -> void:
+	board.skill_cutins = settings["技能特写演出"]
+	board.cutin.large_text = settings["大字"]
 	if _explore_contact_wait and not client.blocked:
 		return
 	if not _main_menu and _can_fast_render_explore_walk():

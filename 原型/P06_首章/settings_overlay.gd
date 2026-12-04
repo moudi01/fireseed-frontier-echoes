@@ -20,8 +20,8 @@ const SwitchSeconds := 0.12
 const TrackStart := 711.0
 const TrackEnd := 1003.0
 const TrackGrabberWidth := 28
-const Rows := ["volume", "音效", "音乐", "静音", "大字", "低动态", "战斗数字"]
-const RowCenters := [231.0, 283.0, 336.0, 388.0, 490.0, 542.0, 595.0]
+const Rows := ["volume", "音效", "音乐", "静音", "大字", "低动态", "战斗数字", "技能特写演出"]
+const RowCenters := [219.0, 269.0, 319.0, 369.0, 460.0, 510.0, 560.0, 610.0]
 const Footer := ["settings-reset", "settings-back", "settings-licenses", "settings-help", "return-menu", "opening-replay"]
 const FooterText := ["恢复默认", "返回", "许可说明", "帮助手册", "返回主菜单", "回看开场字幕"]
 const Ivory := Color("eee3ce")
@@ -99,8 +99,8 @@ func compose(serif: Font, defaults: Dictionary, default_volume: int) -> void:
 		var key: String = Rows[index]
 		var callback := _cycle_volume if index == 0 else option_toggled.emit.bind(key)
 		var button := _make_button(key, "主音量" if index == 0 else key, callback)
-		button.position = Vector2(279.0, float(RowCenters[index]) - 25.0)
-		button.size = Vector2(809.0, 51.0)
+		button.position = Vector2(279.0, float(RowCenters[index]) - 24.5)
+		button.size = Vector2(809.0, 49.0)
 	var volume_button := _button("volume")
 	_track.name = "VolumeTrack"
 	volume_button.add_child(_track)
@@ -153,7 +153,10 @@ func present(values: Dictionary, volume: int, in_session: bool, can_replay: bool
 	_track.set_value_no_signal(float(_volume))
 	for key in Rows.slice(1):
 		var enabled := bool(_values.get(key, false))
-		_button(key).accessibility_name = "%s，%s" % [key, "开" if enabled else "关"]
+		var state := "开" if enabled else "关"
+		if key == "技能特写演出" and enabled and _reduced:
+			state = "开，低动态时停用"
+		_button(key).accessibility_name = "%s，%s" % [key, state]
 		if opening or _reduced:
 			_switches[key] = float(enabled)
 			_switch_ages[key] = SwitchSeconds
@@ -458,8 +461,8 @@ func _draw_chrome() -> void:
 		HORIZONTAL_ALIGNMENT_CENTER, _title_font)
 	_draw_rule(136.0, 180.0 * ornament_progress, true, _opacity)
 	_draw_rule(647.0, 397.0 * ornament_progress, false, _opacity)
-	_draw_section("音频", 174.0, 66.0, _row_reveal(0))
-	_draw_section("显示与辅助", 433.0, 127.0, _row_reveal(4))
+	_draw_section("音频", 161.0, 66.0, _row_reveal(0))
+	_draw_section("显示与辅助", 402.0, 127.0, _row_reveal(4))
 	if Rows.has(_focus_key):
 		_draw_paper_focus(_focus_y, _row_reveal(Rows.find(_focus_key)))
 	for index in Rows.size():
@@ -471,7 +474,7 @@ func _row_reveal(index: int) -> float:
 	if _reduced:
 		return _opacity
 	var entry_age := _age if _active else _entry_age_at_close
-	var appearance := _ease_out((entry_age - (0.08 + float(index) * 0.02)) / 0.05)
+	var appearance := _ease_out((entry_age - (0.08 + float(index) * 0.017)) / 0.05)
 	return appearance * (1.0 if _active else 1.0 - _ease_out(_age / CloseSeconds))
 
 
@@ -490,7 +493,7 @@ func _draw_row(index: int, alpha: float) -> void:
 	var y: float = RowCenters[index]
 	var offset := (1.0 - alpha) * 6.0 if _active else 0.0
 	if index < Rows.size() - 1:
-		_line(Vector2(294.0, y + 26.0), Vector2(1084.0, y + 26.0), Iron, alpha * 0.72, 1.0)
+		_line(Vector2(294.0, y + 25.0), Vector2(1084.0, y + 25.0), Iron, alpha * 0.72, 1.0)
 	var button := _button(key)
 	if _active and button.is_hovered() and key != _focus_key:
 		_chrome.draw_texture_rect(_paper, Rect2(270, y - 24, 834, 48), false, Color(1.0, 1.0, 1.0, alpha * 0.15))
@@ -500,6 +503,8 @@ func _draw_row(index: int, alpha: float) -> void:
 	else:
 		_draw_switch(key, y, alpha)
 	_text(_chrome, "主音量" if key == "volume" else key, Vector2(306.0, y), 28 if _large else 24, Ivory, alpha)
+	if key == "技能特写演出" and _values[key] and _reduced:
+		_text(_chrome, "低动态时停用", Vector2(506.0, y), 22 if _large else 19, Color("c9ac82"), alpha)
 
 
 func _draw_paper_focus(y: float, alpha: float) -> void:

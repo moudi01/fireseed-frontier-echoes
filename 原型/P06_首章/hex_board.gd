@@ -22,6 +22,8 @@ signal town_shortcut_selected(key: String)
 signal town_background_pressed
 
 const ShieldStage = preload("res://shield_stage.gd")
+const BattleVfx = preload("res://battle_vfx.gd")
+const BattleCutin = preload("res://battle_cutin.gd")
 const TownGround = preload("res://town_ground.gd")
 const TownMark := preload("res://town_mark.gd")
 const TownGlow := preload("res://town_landmark_glow.gdshader")
@@ -98,6 +100,13 @@ var impact_font_size := 15
 var show_models := true
 var show_spear := true
 var stage: Control
+var battle_vfx: BattleVfx
+var cutin: BattleCutin
+var skill_cutins := true:
+	set(value):
+		skill_cutins = value
+		_update_battle_effects_mode()
+var _battle_effects_visible := false
 var _scale := 24.0
 var _center := Vector2.ZERO
 var _presentation: Dictionary = {}
@@ -351,6 +360,15 @@ func _ready() -> void:
 	stage.explore_pose.connect(_update_explore_camera)
 	stage.explore_arrived.connect(func() -> void: explore_arrived.emit())
 	stage.explore_pipeline_ready.connect(func() -> void: explore_pipeline_ready.emit())
+	stage.window_visibility_changed.connect(_battle_window_visibility_changed)
+	battle_vfx = BattleVfx.new()
+	battle_vfx.name = "BattleVfx"
+	battle_vfx.configure(_battle_vfx_point, stage.battle_actor_center, stage.set_battle_hit_holds)
+	add_child(battle_vfx)
+	cutin = BattleCutin.new()
+	cutin.name = "BattleCutin"
+	add_child(cutin)
+	cutin.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_soil_brush = _explore_radial(Color.WHITE, Color("ffffff00"), true)
 	_foot_brush = _explore_radial(Color("17150ed4"), Color("17150e00"))
 	_forest_brush = _explore_radial(Color("14251cd6"), Color("14251c00"))
@@ -473,6 +491,7 @@ func _refresh() -> void:
 	_battle_mode = terminal or phase == "BATTLE" or slice.get("route", {}).get("contact_pending", false)
 	_ordinary_field = false
 	if _explore_enabled and phase == "EXPLORE" and not _battle_mode and map_data.has("position"):
+		_present_battle_effects({})
 		_refresh_explore(projected)
 		return
 	if _explore_walk_mode:
@@ -549,7 +568,9 @@ func _refresh() -> void:
 	if contact_enemy_id.is_empty() and not stage.contact_occluders.is_empty():
 		stage.inspect_contact_enemy("")
 	var actors_started := Time.get_ticks_usec() if profile_contact else 0
-	stage.apply(snapshot if phase == "BATTLE" or terminal else {}, _restore_pose, deployment, enemies)
+	var shown_battle := snapshot if phase == "BATTLE" or terminal else {}
+	stage.apply(shown_battle, _restore_pose, deployment, enemies)
+	_present_battle_effects(shown_battle)
 	if not contact_enemy_id.is_empty():
 		stage.inspect_contact_enemy(contact_enemy_id)
 	reserve_zone.visible = _show_deployment and not _town_full_bleed and _contact_dock_ratio == 0.0
@@ -639,7 +660,38 @@ func reset_battle_presentation() -> void:
 	_last_live_battle = ""
 	_last_battle_map = {}
 	_terminal_version = -1
+	_present_battle_effects({})
 	stage.clear_battle()
+
+
+func _battle_window_visibility_changed(hidden: bool) -> void:
+	_restore_pose = _restore_pose or hidden
+	_update_battle_effects_mode()
+
+
+func _update_battle_effects_mode() -> void:
+	if battle_vfx == null or cutin == null:
+		return
+	battle_vfx.set_presentation_mode(_motion_reduced, _paused, stage.window_hidden)
+	cutin.set_enabled(skill_cutins and _battle_effects_visible and not _motion_reduced and not _paused and not stage.window_hidden)
+
+
+func _present_battle_effects(snapshot: Dictionary) -> void:
+	var live := not snapshot.is_empty()
+	if _battle_effects_visible and not live:
+		cutin.reset()
+	_battle_effects_visible = live
+	_update_battle_effects_mode()
+	stage.set_battle_render_active(live)
+	battle_vfx.set_board_scale(_scale)
+	battle_vfx.consume(snapshot, _restore_pose, stage.battle_vfx_contacts)
+	if live:
+		cutin.font = font
+		cutin.observe(snapshot, not _restore_pose and not _paused and not stage.window_hidden)
+
+
+func _battle_vfx_point(cell: Vector2) -> Vector2:
+	return _grid(cell.x, cell.y) * _scale + _center
 
 
 func set_explore_event_active(active: bool) -> void:
