@@ -43,6 +43,11 @@ var _panel_rule: ColorRect
 var _close: Button
 var _map_body: Control
 var _map_art: Texture2D
+var _map_art_pending := ""
+var _map_art_cache: Dictionary = {}
+var _map_art_path := ""
+
+
 var _map: Dictionary = {}
 var _route: Dictionary = {}
 var _map_sites := {}
@@ -74,6 +79,46 @@ var _guide_step := ""
 var _guide_highlight_map := false
 var _guide_tween: Tween
 var _map_highlight_style: StyleBoxFlat
+
+
+func _request_map_art(path: String) -> void:
+	_map_art_path = path
+	if _map_art_pending == path and not path.is_empty():
+		return
+	if not _map_art_pending.is_empty():
+		# Retire the previous request before replacing it; keep its result cached.
+		return
+	if path.is_empty() or not ResourceLoader.exists(path):
+		_map_art = null
+	elif _map_art_cache.has(path):
+		_map_art = _map_art_cache[path]
+	elif DisplayServer.get_name() == "headless":
+		_map_art = load(path) as Texture2D
+	elif ResourceLoader.load_threaded_request(path, "Texture2D") == OK:
+		_map_art_pending = path
+		if not get_tree().process_frame.is_connected(_poll_map_art):
+			get_tree().process_frame.connect(_poll_map_art)
+
+
+func _poll_map_art() -> void:
+	var status := ResourceLoader.load_threaded_get_status(_map_art_pending)
+	if status == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+		return
+	var path := _map_art_pending
+	var texture := ResourceLoader.load_threaded_get(path) as Texture2D if status == ResourceLoader.THREAD_LOAD_LOADED else null
+	_map_art_cache[path] = texture
+	if path == _map_art_path:
+		_map_art = texture
+	_map_art_pending = ""
+	get_tree().process_frame.disconnect(_poll_map_art)
+	if path != _map_art_path:
+		_request_map_art(_map_art_path)
+	_small_map.queue_redraw()
+	_map_body.queue_redraw()
+
+
+func is_map_art_loading() -> bool:
+	return not _map_art_pending.is_empty()
 
 
 func compose(serif: Font, sans: Font) -> void:
@@ -336,7 +381,7 @@ func present(header: Dictionary, field: Dictionary, route: Dictionary, art_path:
 	_map = field
 	_route = route
 	if art_path != (_map_art.resource_path if _map_art != null else ""):
-		_map_art = load(art_path) as Texture2D if not art_path.is_empty() and ResourceLoader.exists(art_path) else null
+		_request_map_art(art_path)
 	for key: String in buttons:
 		var button: Button = buttons[key]
 		button.disabled = _busy

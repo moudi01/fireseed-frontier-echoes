@@ -34,6 +34,7 @@ const SaltCrossingKit = preload("res://salt_crossing_kit.gd")
 const ForgeCrossingKit = preload("res://forge_crossing_kit.gd")
 const CitadelRingKit = preload("res://citadel_ring_kit.gd")
 const FortressKit = preload("res://fortress_kit.gd")
+const TownKit = preload("res://town_kit.gd")
 const BattleRenderProfile = preload("res://battle_render_profile.gd")
 const BattleHitFlash = preload("res://battle_hit_flash.gdshader")
 signal explore_pose(center: Vector2)
@@ -128,6 +129,7 @@ var asset_load_timings: Array[Dictionary] = []
 var model_dispatch_timings: Array[Dictionary] = []
 var actor_attachment_timings: Array[Dictionary] = []
 var contact_timings: Array[Dictionary] = []
+var scenery_timings: Array[Dictionary] = []
 var travel_library: AnimationLibrary
 var is_ready := false
 var focused_pause := false
@@ -282,7 +284,7 @@ func _preview_creatures(positions: Dictionary, extent: float) -> void:
 		return
 	var preview := _actor_preview(96, extent)
 	for kind: String in positions:
-		var source := _load_scene(Profiles.entries[kind].model)
+		var source := _load_scene(Profiles.entries[kind].model, true)
 		if _warm_sample(preview, kind, source, positions[kind]) == null:
 			preview.queue_free()
 			return
@@ -303,16 +305,19 @@ func _preview_creatures(positions: Dictionary, extent: float) -> void:
 func prepare_gray_oak() -> void:
 	if not is_ready or gray_oak_warmed or warmup_pawn != null or not battle_id.is_empty():
 		return
-	gray_oak_warmed = true
 	if DisplayServer.get_name() == "headless":
+		gray_oak_warmed = true
 		return
 	var wall := _scene("SM_Wall_Short.glb")
 	if wall == null:
 		return
+	var source := _load_scene(Profiles.entries["EN01"].model, true) if not mimic_warmed else null
+	if not mimic_warmed and source == null:
+		return
+	gray_oak_warmed = true
 	var warmup := Node3D.new()
 	viewport_3d.add_child(warmup)
 	if not mimic_warmed:
-		var source := _load_scene(Profiles.entries["EN01"].model)
 		if _warm_sample(warmup, "EN01", source, Vector3.ZERO) != null:
 			_warmed_creatures["EN01"] = Vector3.ZERO
 	var sample := wall.instantiate() as Node3D
@@ -327,15 +332,17 @@ func prepare_skeletons() -> void:
 
 
 func _scene(asset: String) -> PackedScene:
-	return _load_scene(GRAY_OAK + asset)
+	return _load_scene(GRAY_OAK + asset, true)
 
 
 func _load_scene(path: String, background := false) -> PackedScene:
 	if scene_assets.has(path):
-		if background and path in _scenes_ready_to_present:
+		if DisplayServer.get_name() != "headless" and path in _scenes_ready_to_present:
 			return null
 		return scene_assets[path]
-	if background and DisplayServer.get_name() != "headless":
+	# A foreground request must not synchronously wait for an already queued read.
+	# All GPU scenes use the dispatcher; headless checks retain synchronous semantics.
+	if DisplayServer.get_name() != "headless":
 		if not _scene_loads.has(path) and path not in _scene_load_queue:
 			_scene_load_queue.append(path)
 			_wake_model_dispatch()
@@ -397,9 +404,14 @@ func set_scenery(placements: Dictionary) -> void:
 		if not _scenery_projection_dirty and row == _scenery_placements.get(id):
 			continue
 		if not scenery.has(id):
+			var started := Time.get_ticks_usec() if profile_assets else 0
 			var part: Node3D
 			if row.asset == "explore-material-cache":
 				part = _explore_material_cache()
+			elif TownKit.supports(row.asset):
+				var source := _load_scene(TownKit.TOWN_ASSET_PATHS[row.asset], true)
+				if source != null:
+					part = TownKit.piece(row.asset, source)
 			elif row.asset.begins_with("fortress-") or row.asset.begins_with("town-"):
 				part = FortressKit.piece(row.asset)
 			elif MirrorCourtKit.supports(row.asset):
@@ -418,6 +430,9 @@ func set_scenery(placements: Dictionary) -> void:
 				continue
 			scenery[id] = part
 			viewport_3d.add_child(part)
+			if profile_assets:
+				scenery_timings.append({"id": id, "asset": row.asset, "started_usec": started,
+					"build_usec": Time.get_ticks_usec() - started})
 		var prop: Node3D = scenery[id]
 		prop.position = _world(row.pixel)
 		prop.scale = Vector3.ONE * float(row.scale)
@@ -1012,8 +1027,10 @@ func _attach_explore_commander() -> void:
 	for path: String in [COMMANDER_DEDICATED_MODEL, COMMANDER_EXPLORE_MODEL]:
 		if not ResourceLoader.exists(path, "PackedScene"):
 			continue
-		var source := _load_scene(path)
+		var source := _load_scene(path, true)
 		if source == null:
+			if not scene_assets.has(path):
+				return
 			continue
 		var pawn := Hero.new()
 		if not pawn.assemble_board(source, null, "H07", profile):
@@ -1312,7 +1329,7 @@ func _update_actor(row: Dictionary, restore: bool, preview := false, relocated :
 		var profile: Dictionary = Profiles.entries.get(row.kind, {})
 		if profile.is_empty():
 			return
-		var profile_attachment: bool = profile_assets and profile.get("stagger", false)
+		var profile_attachment: bool = profile_assets
 		var started := Time.get_ticks_usec() if profile_attachment else 0
 		var assembly: String = profile.get("assembly", "standard")
 		var scene: PackedScene = model if profile.model == MODEL_PATH else \

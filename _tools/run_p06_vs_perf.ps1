@@ -11,7 +11,8 @@ param(
     [string]$Package,
     [string]$Output,
     [switch]$Readback,
-    [double]$FirstFrameBudgetMs = 0
+    [double]$FirstFrameBudgetMs = 0,
+    [double]$SceneStartupBudgetMs = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -48,6 +49,9 @@ if ($Compare) { $arguments += @('--compare', (Resolve-Path -LiteralPath $Compare
 if ($Readback) { $arguments += '--readback' }
 if ($FirstFrameBudgetMs -gt 0) {
     $arguments += @('--first-frame-budget-ms', $FirstFrameBudgetMs.ToString([Globalization.CultureInfo]::InvariantCulture))
+}
+if ($SceneStartupBudgetMs -gt 0) {
+    $arguments += @('--scene-startup-budget-ms', $SceneStartupBudgetMs.ToString([Globalization.CultureInfo]::InvariantCulture))
 }
 & $python @arguments
 if ($LASTEXITCODE -ne 0) { throw "Performance checks failed. See $Output\summary.json" }

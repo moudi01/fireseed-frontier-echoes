@@ -229,6 +229,9 @@ def summarize_cold(cold, budget_ms):
         'first_signed_board_interval_ms': cold['first_board_row'][0] / 1000,
         'first_16_app_intervals_ms': [row[0] / 1000 for row in cold['initial_frames']],
         'first_16_signed_scene_intervals_ms': [row[0] / 1000 for row in cold['signed_scene_frames'][:16]],
+        'all_startup_scene_intervals_ms': [row[0] / 1000 for row in cold['signed_scene_frames']],
+        'worst_startup_scene_interval_ms': max(row[0] for row in cold['signed_scene_frames']) / 1000,
+        'render_sync_peak_ms': max(cold['render_sync_usec']) / 1000 if cold.get('render_sync_usec') else None,
         'first_board_draw_calls': cold['first_board_row'][1],
         'first_board_global_draw_calls': cold['first_board_row'][2],
         'first_board_cpu_ms': cold['first_board_row'][3],
@@ -236,6 +239,11 @@ def summarize_cold(cold, budget_ms):
         'resource_load_ms': (cold['load_end_usec'] - cold['load_begin_usec']) / 1000,
         'instantiate_ms': (cold['instantiate_end_usec'] - cold['load_end_usec']) / 1000,
         'app_ready_ms': (cold['ready_end_usec'] - cold['ready_begin_usec']) / 1000,
+        'autoload_and_observer_setup_ms': (cold['load_begin_usec'] - cold['observer_initialize_usec']) / 1000
+            if 'observer_initialize_usec' in cold else None,
+        'font_first_measure_ms': cold['font_first_measure_usec'] / 1000 if 'font_first_measure_usec' in cold else None,
+        'ready_to_first_draw_ms': (cold['first_post_draw_usec'] - cold['ready_end_usec']) / 1000
+            if 'first_post_draw_usec' in cold else None,
         'cold_frame_budget_ms': budget_ms,
     }
     for mark in ('first_post_draw', 'first_snapshot_post_draw', 'first_board_post_draw', 'models_settled_post_draw'):
@@ -278,6 +286,10 @@ def evaluate(args, report, fixture, size, initial_files, final_files, failures):
         failures.append('GPU readback changed the saved authority or did not finish')
 
     perf_failures = []
+    if args.scene_startup_budget_ms is not None and report['cold_summary']:
+        elapsed = report['cold_summary']['worst_startup_scene_interval_ms']
+        if elapsed > args.scene_startup_budget_ms:
+            perf_failures.append(f'Entire cold scene startup: {elapsed:.3f} ms exceeds {args.scene_startup_budget_ms:g} ms')
     if args.first_frame_budget_ms is not None and report['cold_summary']:
         # The initial interval includes synchronous load, instantiate, and
         # ready. The board interval measures the first signed board frame.
@@ -419,6 +431,7 @@ def main():
     parser.add_argument('--scenery-breakdown', action='store_true', help='Inventory visible scenery geometry after timing')
     parser.add_argument('--measure-only', action='store_true', help='Report budget breaches while enforcing observation and authority checks')
     parser.add_argument('--first-frame-budget-ms', type=float, help='Gate first app and first signed board intervals, including their cold work')
+    parser.add_argument('--scene-startup-budget-ms', type=float, help='Gate every signed scene frame until models settle, including frames beyond the first 16')
     parser.add_argument('--p50-ms', type=float, default=8.5)
     parser.add_argument('--p95-ms', type=float, default=12)
     parser.add_argument('--max-draw-calls', type=int, default=350, help='Maximum global draws in contact and battle frames')
@@ -430,6 +443,8 @@ def main():
     limits = [args.frames, args.timeout, args.p50_ms, args.p95_ms, args.max_draw_calls]
     if args.first_frame_budget_ms is not None:
         limits.append(args.first_frame_budget_ms)
+    if args.scene_startup_budget_ms is not None:
+        limits.append(args.scene_startup_budget_ms)
     if any(not math.isfinite(value) or value <= 0 for value in limits):
         parser.error('Frame counts, timeouts, and budgets must be positive and finite')
     args.exe = args.exe.resolve(strict=True)
@@ -457,7 +472,8 @@ def main():
                'budgets': {'p50_wall_frame_ms': args.p50_ms, 'p95_wall_frame_ms': args.p95_ms,
                            'max_global_draw_calls': args.max_draw_calls,
                            'max_global_draw_calls_applies_to': ['CONTACT', 'BATTLE'],
-                           'first_frame_ms': args.first_frame_budget_ms}, 'runs': [], 'complete': False, 'passed': False}
+                           'first_frame_ms': args.first_frame_budget_ms,
+                           'scene_startup_ms': args.scene_startup_budget_ms}, 'runs': [], 'complete': False, 'passed': False}
     summary_path = args.output / 'summary.json'
     for fixture in fixtures:
         for size in sizes:

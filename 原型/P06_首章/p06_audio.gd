@@ -60,7 +60,11 @@ var _peak_scheduled := 0
 var external_root := ""
 
 
+var startup_timings := {}
+
+
 func _ready() -> void:
+	var started := Time.get_ticks_usec()
 	_setup_buses()
 	for cue: String in Synth.EFFECTS:
 		_effects[cue] = Synth.stream(Synth.effect_bytes(cue), Synth.EFFECT_RATE)
@@ -77,10 +81,12 @@ func _ready() -> void:
 	if external_root.is_empty():
 		external_root = OS.get_executable_path().get_base_dir().path_join("audio")
 	# The first menu frame does not wait for all regional fallback clips.
+	startup_timings["voices_and_effects_usec"] = Time.get_ticks_usec() - started
 	_music["menu"] = Synth.stream(Synth._music_bytes("menu"), Synth.MUSIC_RATE, true)
 	_ambience["menu"] = Synth.stream(Synth._ambience_bytes("menu"), Synth.MUSIC_RATE, true)
 	if _generation.start(Synth.soundscape_bytes) != OK:
 		_install_music(Synth.soundscape_bytes())
+	startup_timings["ready_usec"] = Time.get_ticks_usec() - started
 
 
 func _setup_buses() -> void:

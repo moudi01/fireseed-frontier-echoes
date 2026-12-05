@@ -358,7 +358,11 @@ var _restore_after_reconnect := false
 var _logged_location: Array = []
 
 
+var startup_timings := {}
+
+
 func _ready() -> void:
+	var ready_started := Time.get_ticks_usec()
 	get_tree().auto_accept_quit = false
 	if OS.has_feature("windows") and OS.has_feature("template"):
 		get_window().title = PRODUCT_TITLE
@@ -400,10 +404,13 @@ func _ready() -> void:
 		if FileAccess.file_exists(bundle.path_join("release-id.txt")) else "unlabelled"
 	print("P06 start build=%s pid=%d case=%s" % [build_id, OS.get_process_id(), "menu" if _main_menu else case_name])
 	_load_settings()
+	startup_timings["settings_usec"] = Time.get_ticks_usec() - ready_started
 	if not _main_menu and DisplayServer.get_name() != "headless":
 		# The stage connects its asset dispatcher when the board enters the tree.
 		get_tree().process_frame.connect(_sync_window_minimize)
+	var build_started := Time.get_ticks_usec()
 	_build()
+	startup_timings["ui_build_usec"] = Time.get_ticks_usec() - build_started
 	if _main_menu:
 		_build_player_menu()
 		_render()
@@ -428,6 +435,7 @@ func _ready() -> void:
 	if slot_mode == "new":
 		_start_opening_intro()
 	client.boot(bundle, data_dir, case_name, slot_mode)
+	startup_timings["ready_usec"] = Time.get_ticks_usec() - ready_started
 	if not smoke_mode.is_empty():
 		_explore_auto_narrative_enabled = false
 		_explore_guide_enabled = false
@@ -524,6 +532,7 @@ func _apply_field_style(active: bool) -> void:
 
 
 func _build() -> void:
+	var font_started := Time.get_ticks_usec()
 	var system_font := SystemFont.new()
 	system_font.font_names = PackedStringArray(["Microsoft YaHei UI", "Noto Sans CJK SC", "PingFang SC"])
 	ui_font = system_font
@@ -532,6 +541,7 @@ func _build() -> void:
 	title_font.hinting = TextServer.HINTING_LIGHT
 	title_font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
 	_field_title_font = title_font
+	startup_timings["font_setup_usec"] = Time.get_ticks_usec() - font_started
 	theme = Theme.new()
 	theme.default_font = ui_font
 	theme.default_font_size = 16
@@ -596,6 +606,7 @@ func _build() -> void:
 	map_column.add_theme_constant_override("separation", 4)
 	body.add_child(map_column)
 	board = Board.new()
+	board.town_shortcuts_ready.connect(_focus_loaded_town_guide, CONNECT_DEFERRED)
 	board.font = ui_font
 	board.show_models = not _main_menu and "--pieces" not in OS.get_cmdline_user_args()
 	board.show_spear = "--spear-pieces" not in OS.get_cmdline_user_args()
@@ -1860,6 +1871,11 @@ func _render() -> void:
 			"board_usec": actions_started - board_started, "actions_usec": switch_started - actions_started,
 			"page_switch_usec": footer_started - switch_started,
 			"footer_usec": Time.get_ticks_usec() - footer_started, "confirmation": show_confirmation})
+
+
+func _focus_loaded_town_guide() -> void:
+	if _town_full_bleed and _town_guide_applies() and is_instance_valid(_town_guide_target_button):
+		_grab_visible_focus(_town_guide_target_button)
 
 
 func _grab_visible_focus(control: Variant) -> void:

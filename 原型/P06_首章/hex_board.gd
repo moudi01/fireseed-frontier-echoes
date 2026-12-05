@@ -1,4 +1,5 @@
 extends Control
+signal town_shortcuts_ready
 
 signal cell_selected(cell: Vector2i)
 signal deployment_dropped(id: String, cell: Vector2i)
@@ -138,6 +139,8 @@ var _citadel_ring := false
 var _ordinary_field := false
 var _route_art: Texture2D
 var _prepared_field_art := ""
+var _art_pending: Dictionary = {}
+var _art_cache: Dictionary = {}
 var field_art_timings: Array[Dictionary] = []
 var _unit_markers: Dictionary = {}
 var unit_marker_draws := 0
@@ -434,7 +437,7 @@ func _refresh() -> void:
 	var frame: Variant = slice.get("battle_view")
 	var snapshot: Dictionary = frame if frame is Dictionary else {}
 	var phase: String = slice.get("phase", "")
-	var profile_contact: bool = stage.profile_assets and phase == "EXPLORE" and _show_deployment
+	var profile_contact: bool = stage.profile_assets
 	var started := Time.get_ticks_usec() if profile_contact else 0
 	var projected: Dictionary = _presentation.get("map") if _presentation.get("map") is Dictionary else {}
 	if phase == "BATTLE" and projected.is_empty() and not slice.get("rescue_board", []).is_empty():
@@ -540,7 +543,10 @@ func _refresh() -> void:
 	elif not _town and not _battle_mode and phase == "EXPLORE":
 		art_path = route_path
 	if art_path != (_field_art.resource_path if _field_art != null else ""):
-		_field_art = _load_site_art(art_path)
+		var prepared_art := _load_site_art(art_path)
+		if _art_pending.has(art_path):
+			return
+		_field_art = prepared_art
 		if not route_path.is_empty() and art_path == route_path:
 			# Keep the current region's chart across its contact and battle views.
 			_route_art = _field_art
@@ -548,7 +554,10 @@ func _refresh() -> void:
 	_layout()
 	var overlook_path := OverlookGround.art_path(_root_cleared()) if _overlook_width > 53.0 else ""
 	if overlook_path != (_overlook_art.resource_path if _overlook_art != null else ""):
-		_overlook_art = _load_site_art(overlook_path)
+		var prepared_overlook := _load_site_art(overlook_path)
+		if _art_pending.has(overlook_path):
+			return
+		_overlook_art = prepared_overlook
 	_layout_danger_cells()
 	if _route_input:
 		_set_route_hover(_route_at(get_local_mouse_position()))
@@ -1540,11 +1549,14 @@ func set_town_shortcuts(shortcuts: Dictionary) -> void:
 
 
 func _position_town_shortcuts() -> void:
+	var appeared := false
 	for id in _town_buttons:
 		var button: TownMark = _town_buttons[id]
 		var entry: Dictionary = _town_shortcuts.get(id, {})
 		var landmark: Dictionary = _town_landmarks.get(id, {})
+		var was_visible := button.visible
 		button.visible = _town_yard and not entry.is_empty() and not landmark.is_empty()
+		appeared = appeared or (button.visible and not was_visible)
 		if not button.visible:
 			continue
 		button.present(entry, _town_mark_font if _town_mark_font != null else font, _town_large, _motion_reduced)
@@ -1557,6 +1569,8 @@ func _position_town_shortcuts() -> void:
 		button.size = Vector2(width, anchor.y - head + unit * 0.64)
 		button.position = Vector2(clampf(anchor.x - width / 2.0, 16.0, size.x - width - 16.0), maxf(18.0, head))
 	_update_town_glow()
+	if appeared:
+		town_shortcuts_ready.emit()
 
 
 func _select_town_shortcut(id: String) -> void:
@@ -1870,6 +1884,20 @@ func finish_field_art_prefetch() -> void:
 func _load_site_art(path: String) -> Texture2D:
 	if path.is_empty():
 		return null
+	if _art_cache.has(path):
+		return _art_cache[path]
+	if DisplayServer.get_name() != "headless":
+		if not _art_pending.has(path):
+			var requested := path == _prepared_field_art \
+				or ResourceLoader.load_threaded_request(path, "Texture2D") == OK
+			if not requested:
+				_art_cache[path] = null
+				push_warning("P06 could not queue field art: " + path)
+				return null
+			_art_pending[path] = Time.get_ticks_usec()
+			if not get_tree().process_frame.is_connected(_poll_site_art):
+				get_tree().process_frame.connect(_poll_site_art)
+		return null
 	var started := Time.get_ticks_usec() if stage.profile_assets else 0
 	var texture: Texture2D
 	if path == _prepared_field_art:
@@ -1881,6 +1909,31 @@ func _load_site_art(path: String) -> Texture2D:
 		texture = load(path) as Texture2D
 		_record_field_art_load(path, "cached" if cached else "synchronous", started)
 	return texture
+
+
+func is_art_loading() -> bool:
+	return not _art_pending.is_empty()
+
+
+func _poll_site_art() -> void:
+	var changed := false
+	for path: String in _art_pending.keys():
+		var status := ResourceLoader.load_threaded_get_status(path)
+		if status == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+			continue
+		var started := Time.get_ticks_usec()
+		_art_cache[path] = ResourceLoader.load_threaded_get(path) if status == ResourceLoader.THREAD_LOAD_LOADED else null
+		_record_field_art_load(path, "background-ready", started)
+		if stage.profile_assets:
+			field_art_timings[-1]["request_to_ready_usec"] = started - int(_art_pending[path])
+		if path == _prepared_field_art:
+			_prepared_field_art = ""
+		_art_pending.erase(path)
+		changed = true
+	if _art_pending.is_empty():
+		get_tree().process_frame.disconnect(_poll_site_art)
+	if changed:
+		_queue_geometry_refresh()
 
 
 func _record_field_art_load(path: String, source: String, started: int) -> void:

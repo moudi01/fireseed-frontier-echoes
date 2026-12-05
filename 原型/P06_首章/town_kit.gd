@@ -15,11 +15,13 @@ static func supports(kind: String) -> bool:
 	return TOWN_ASSET_PATHS.has(kind)
 
 
-static func piece(kind: String) -> Node3D:
+static func piece(kind: String, prepared: PackedScene = null) -> Node3D:
 	if not TOWN_ASSET_PATHS.has(kind):
 		return null
 	var path: String = TOWN_ASSET_PATHS[kind]
-	if not _scenes.has(path):
+	if prepared != null:
+		_scenes[path] = prepared
+	elif not _scenes.has(path):
 		if ResourceLoader.exists(path):
 			_scenes[path] = load(path) as PackedScene
 		else:

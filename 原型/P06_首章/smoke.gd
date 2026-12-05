@@ -116,7 +116,8 @@ func _wait_ready() -> bool:
 
 
 func _field_transition_pending() -> bool:
-	return app._explore_contact_wait or (app._explore_walk_mode and app.board.stage.explore_walking()) \
+	return app.board.is_art_loading() or app.board._geometry_refresh_pending \
+		or app._explore_contact_wait or (app._explore_walk_mode and app.board.stage.explore_walking()) \
 		or (app.view.get("phase") == "EXPLORE" and app.board._terminal_version >= 0)
 
 
@@ -3880,7 +3881,7 @@ func _confirm_tutorial_gate(command: String, expiring_member := "") -> bool:
 
 func _click_town_shortcut(id: String) -> bool:
 	var button: Button = app.board._town_buttons.get(id)
-	if button == null or not button.visible or button.disabled:
+	if button == null or not await _wait_until(func(): return button.visible and not button.disabled, 9000):
 		failure = "Unavailable town shortcut: " + id
 		return false
 	var point := _board_pixel(button.position + button.size / 2.0)
@@ -3891,6 +3892,9 @@ func _click_town_shortcut(id: String) -> bool:
 
 
 func _open_town_commission() -> bool:
+	if not await _wait_until(func(): return app.board._town_buttons["commission"].visible, 9000):
+		failure = "The commission building did not become interactive"
+		return false
 	if mouse:
 		if not await _click_town_shortcut("commission"):
 			return false
@@ -3940,6 +3944,10 @@ func _check_town_onboarding() -> void:
 	if not await _press("opening"):
 		return
 	var spotlight = app._town_spotlight
+	if not await _wait_until(func(): return is_instance_valid(app._town_guide_target_button) \
+			and app._town_guide_target_button.is_visible_in_tree() and app.board._town_buttons.muster.visible, 9000):
+		failure = "The first guide target did not become visible after asset loading"
+		return
 	var version: int = app.client.frame.state_version
 	await RenderingServer.frame_post_draw
 	if spotlight._step != "commission-building" or app._town_drawer_open:
@@ -4342,7 +4350,8 @@ func _check_bow_resume() -> void:
 		var pawn: Node3D = stage.actors[actor.id].node
 		var cast: String = actor.bow_pending.id
 		if pawn.bow_cast != cast or pawn.player.assigned_animation != "BowAim" or int(stage.audit.clips.get("BowLoad", 0)) != 0:
-			failure = "Reopening replayed the draw animation or lost the bow aim"
+			failure = "Reopening replayed the draw animation or lost the bow aim: %s cast=%s expected=%s clip=%s loads=%s" % [
+				actor.id, pawn.bow_cast, cast, pawn.player.assigned_animation, stage.audit.clips.get("BowLoad", 0)]
 			return
 		casts[cast] = actor.id
 	if casts.size() != 2:
@@ -4384,6 +4393,8 @@ func _check_paused_viewport() -> void:
 		return
 	var stage = app.board.stage
 	var viewport: SubViewport = stage.viewport_3d
+	# A signed step precedes the renderer's contact-delay tweens. Wait for the real flights.
+	await _wait_until(func(): return stage.flying_projectiles.size() == 2, 1100)
 	var held: Array = stage.flying_projectiles.duplicate()
 	if held.size() != 2:
 		failure = "The settings test needs two active arrows"
@@ -5137,8 +5148,12 @@ func _check_bow_flight_lifetime() -> void:
 func _wait_for_battle_models(actor_id := "") -> bool:
 	var stage = app.board.stage
 	var id: String = app.view.battle_view.id
+	var expected: Array = app.view.battle_view.actors.filter(func(row):
+		return row.pos is Array and stage.is_model_pending(row.kind, row.side == "enemy"))
 	if await _wait_until(func(): return stage.battle_id == id and (
-			stage.actors.has(actor_id) if not actor_id.is_empty() else not stage.actors.is_empty()), 9000):
+			stage.actors.has(actor_id) if not actor_id.is_empty() else (
+				not stage._has_model_work() and stage.warmup_pawn == null \
+				and expected.all(func(row): return stage.actors.has(row.id)))), 9000):
 		return true
 	failure = "The staged models were unavailable after warming the viewport"
 	return false
@@ -5187,7 +5202,7 @@ func _check_budget_drop() -> void:
 	var spear := "N-0001"
 	var shield_slot := Vector2i(4, 1)
 	var target := Vector2i(4, -1)
-	var budget_message := "战斗Cost不足（余1／需2），请先撤下队员。"
+	var budget_message := "战斗 Cost 不足（余1／需2），请先撤下队员。"
 	if not app._can_edit_deployment() or app.view.phase != "EXPLORE" or app.view.site != "A" \
 			or int(app.view.resources.battle_used) != 5 or int(app.view.budget.battle) != 6 \
 			or not app.command_buttons.has("member-" + spear):
@@ -5200,8 +5215,9 @@ func _check_budget_drop() -> void:
 	if not await _wait_ready() or not _check_dropped(shield, shield_slot, version + 1):
 		return
 	var prior_notice: String = app.notice.text
-	if app.selected_id != shield or int(app.view.resources.battle_used) != 5 or "已部署" not in prior_notice:
-		failure = "The shield did not leave a successful deployment notice at 5/6: " + prior_notice
+	# The contact shell shows a successful drop in the roster/board, and clears routine receipts.
+	if app.selected_id != shield or int(app.view.resources.battle_used) != 5 or not prior_notice.is_empty():
+		failure = "The shield did not update the selected roster and budget at 5/6: " + prior_notice
 		return
 	var frame: Dictionary = app.client.frame.duplicate(true)
 	var slot: String = app.data_dir.path_join("runs").path_join(app.case_name)
@@ -5217,7 +5233,9 @@ func _check_budget_drop() -> void:
 		if not window.gui_is_dragging() or window.gui_get_drag_data().get("deploy_member") != spear \
 				or app.selected_id != shield or board._drop_cell != target or board._drop_allowed \
 				or budget_message not in board._drag_label.text or app.notice.text != prior_notice:
-			failure = "The unselected spear did not show only a budget preview before %s" % action
+			failure = "The unselected spear did not show only a budget preview before %s: dragging=%s data=%s selected=%s cell=%s allowed=%s label=%s notice=%s" % [
+				action, window.gui_is_dragging(), window.gui_get_drag_data(), app.selected_id,
+				board._drop_cell, board._drop_allowed, board._drag_label.text if is_instance_valid(board._drag_label) else "", app.notice.text]
 			return
 		var release_point := drop_point
 		if action == "cancel":
@@ -5235,7 +5253,8 @@ func _check_budget_drop() -> void:
 		await get_tree().process_frame
 		var expected := budget_message if action == "reject" else prior_notice
 		if window.gui_is_dragging() or window.gui_is_drag_successful() or app.notice.text != expected \
-				or not app.notice.is_visible_in_tree() or app.selected_id != shield:
+				or (action == "reject" and (not app._explore_ui.notice_slot.is_visible_in_tree() \
+					or app._explore_ui._toast_label.text != budget_message)) or app.selected_id != shield:
 			failure = "Unexpected release feedback for %s: %s" % [action, app.notice.text]
 			return
 		if app.client.frame != frame or app.client.busy or not app.client.pending.is_empty() \
@@ -5252,7 +5271,7 @@ func _check_budget_drop() -> void:
 	await _drag(await _roster_drag_point(spear), _board_screen(target), "budget-legal-drop")
 	if not await _wait_ready() or not _check_dropped(spear, target, version + 1) \
 			or int(app.view.resources.battle_used) != 6 or not window.gui_is_drag_successful() \
-			or "已部署" not in app.notice.text:
+			or not app.notice.text.is_empty() or app.selected_id != spear:
 		if failure.is_empty():
 			failure = "The same cell rejected a legal 4/6 to 6/6 pointer drop"
 		return
@@ -5293,8 +5312,9 @@ func _side_controls() -> void:
 	var original := Vector2i(int(member.position[0]), int(member.position[1]))
 	var stage = app.board.stage
 	var opponents: Array = app.model.map.get("enemy_preview", [])
-	if opponents.size() != 3 or not app.board.reserve_zone.visible:
-		failure = "The contact screen omitted scouting information or the reserve target"
+	if opponents.size() != 3 or app.board.reserve_zone.visible \
+			or app._contact_party_panel == null or not app._contact_party_panel.is_visible_in_tree():
+		failure = "The contact screen omitted scouting information or the sidebar roster"
 		return
 	if not await _wait_until(func(): return stage.actors.has(id), 9000):
 		failure = "Selected shield soldier had no deployment model"
@@ -5323,7 +5343,9 @@ func _side_controls() -> void:
 	await _drag(_board_pixel(_deployment_body(id)), _board_screen(free), "drop-board")
 	if not await _wait_ready() or not _check_dropped(id, free, version + 3):
 		return
-	var reserve: Vector2 = app.get_viewport().get_final_transform() * app.board.reserve_zone.get_global_rect().get_center()
+	# The formal contact UI uses the roster header as the withdrawal drop target.
+	var reserve: Vector2 = app.get_viewport().get_final_transform() * (
+		app._contact_party_panel.get_global_rect().position + Vector2(20, 12))
 	await _drag(_board_pixel(_deployment_body(id)), reserve, "drop-reserve")
 	if not await _wait_ready() or int(app.client.frame.state_version) != version + 4 or stage.actors.has(id):
 		failure = "Dropping into reserve did not withdraw one deployed model"
@@ -5508,6 +5530,12 @@ func _check_finished_report(encounter := "BATTLE-MG01", outcome := "VICTORY", ac
 		failure = "The saved result or encounter is missing from the latest battle report"
 		return false
 	var version: int = app.client.frame.state_version
+	if app._explore_walk_mode:
+		# The formal field UI keeps the last battle under the log drawer.
+		if app._explore_event_active() and not await _press("choice-close", false):
+			return false
+		if not await _press("explore-log"):
+			return false
 	if not await _press("battle-log"):
 		return false
 	var reports: Array = app.actions.get_children().filter(func(control): return control.get_script() == app.CombatLog)

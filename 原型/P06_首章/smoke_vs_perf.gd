@@ -20,6 +20,7 @@ var _startup_usec: int
 var _last_draw_usec: int
 var _board_update_requested := false
 var _board_has_scene_before_draw := false
+var _pre_draw_usec := 0
 
 
 func _initialize() -> void:
@@ -75,6 +76,15 @@ func _run() -> void:
 	cold["ready_begin_usec"] = Time.get_ticks_usec()
 	root.add_child(_app)
 	cold["ready_end_usec"] = Time.get_ticks_usec()
+	# Resolve the same UI fonts explicitly so their first metric lookup is timed.
+	# This work remains inside the initial app interval; it is never subtracted.
+	var font_started := Time.get_ticks_usec()
+	_app.ui_font.get_string_size("正在连接旁载运行时… 暮汀", HORIZONTAL_ALIGNMENT_LEFT, -1, 16)
+	_app._field_title_font.get_string_size("暮汀 边境回响", HORIZONTAL_ALIGNMENT_LEFT, -1, 28)
+	cold["font_first_measure_usec"] = Time.get_ticks_usec() - font_started
+	_app.board.stage.profile_assets = true
+	_app.profile_panels = true
+	_app.client.profile_receipts = true
 	_board = _app.board.stage.viewport_3d
 	if _board == null:
 		_finish("The real board SubViewport is missing")
@@ -207,7 +217,11 @@ func _model_status(drawn_actors: Array) -> Dictionary:
 				if stage.is_model_pending(row.kind, true):
 					expected.append(row.id)
 	var missing := expected.filter(func(id): return id not in drawn_actors)
-	var pending: bool = stage._has_model_work() or stage.warmup_pawn != null
+	var art_pending: bool = _app.board.is_art_loading() if _app.board.has_method("is_art_loading") else false
+	var ui = _app._explore_ui
+	if ui != null and ui.has_method("is_map_art_loading"):
+		art_pending = art_pending or ui.is_map_art_loading()
+	var pending: bool = stage._has_model_work() or stage.warmup_pawn != null or art_pending
 	var has_models: bool = not stage.scenery.is_empty() if _phase() == "TOWN" else not expected.is_empty()
 	return {"complete": not pending and missing.is_empty() and has_models,
 		"background_work_pending": pending, "expected_actor_count": expected.size(),
@@ -215,6 +229,7 @@ func _model_status(drawn_actors: Array) -> Dictionary:
 
 
 func _before_draw() -> void:
+	_pre_draw_usec = Time.get_ticks_usec()
 	_board_update_requested = _board.render_target_update_mode != SubViewport.UPDATE_DISABLED
 	if not _report.cold.has("models_settled_post_draw_usec"):
 		_board_has_scene_before_draw = _app.opened and not _app._explore_contact_wait \
@@ -224,6 +239,10 @@ func _before_draw() -> void:
 func _frame(now: int) -> Array:
 	var elapsed := now - _last_draw_usec
 	_last_draw_usec = now
+	if not _report.cold.has("models_settled_post_draw_usec"):
+		if not _report.cold.has("render_sync_usec"):
+			_report.cold["render_sync_usec"] = []
+		_report.cold.render_sync_usec.append(now - _pre_draw_usec)
 	return [elapsed,
 		_board.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME),
 		int(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)),
@@ -360,6 +379,16 @@ func _scenery_geometry() -> Dictionary:
 
 func _finish(failure := "") -> void:
 	_report.failure = failure
+	if _app != null:
+		var stage = _app.board.stage
+		_report["startup_profile"] = {"main": _app.get("startup_timings"),
+			"audio": root.get_node("P06Soundscape").get("startup_timings"),
+			"textures": _app.board.field_art_timings, "assets": stage.asset_load_timings,
+			"scenery": stage.get("scenery_timings"), "attachments": stage.actor_attachment_timings,
+			"board_refresh": stage.contact_timings, "panels": _app.panel_timings,
+			"receipts": _app.client.receipt_timings,
+			"render_sync_note": "pre_draw to post_draw includes renderer sync, shader/driver work and font drawing; not a shader-only GPU timer",
+			"pipeline_counters_applicable": RenderingServer.get_current_rendering_method() != "gl_compatibility"}
 	if _board_rid.is_valid():
 		RenderingServer.frame_pre_draw.disconnect(_before_draw)
 		RenderingServer.viewport_set_measure_render_time(_root_rid, false)
