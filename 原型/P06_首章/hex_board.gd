@@ -242,6 +242,8 @@ const TEXT := Color("e9dbc0")
 const MUTED := Color("b7a284")
 const ACCENT := Color("e7bd75")
 const DANGER := Color("f6a073")
+const StaticCanvasBatch = preload("res://static_canvas_batch.gd")
+
 const WATER_TERRAIN_STYLES := {
 	"SHALLOW_WATER": {"surface": Color("82947e"), "ripple": Color("d2c5a0"), "label": "浅水"},
 	"DEEP_WATER": {"surface": Color("405e6b"), "ripple": Color("8aa3a5"), "label": "深水"},
@@ -1991,14 +1993,17 @@ func _water_and_bridge_cells() -> Dictionary:
 
 
 func _draw_water_and_bridges() -> void:
+	var batch := StaticCanvasBatch.new(_terrain)
 	var terrain_cells := _water_and_bridge_cells()
 	WetlandBoard.draw_water_and_bridges(
-		_terrain, coordinate_map, terrain_cells, _warning_boundary, _grid,
+		batch, coordinate_map, terrain_cells, _warning_boundary, _grid,
 		_scale, _sideways, font, impact_font_size, size, _show_deployment, TEXT
 	)
+	batch.flush()
 
 
 func _draw_deployment_grid(fortress: bool) -> void:
+	var batch := StaticCanvasBatch.new(_terrain)
 	var deployment := _deployment_cells().map(cell_index)
 	for row in _layout_cells:
 		var cell := Vector2i(int(row["q"]), int(row["r"]))
@@ -2006,14 +2011,15 @@ func _draw_deployment_grid(fortress: bool) -> void:
 		var shape := _hex(xy, _scale * 0.94)
 		var can_deploy := cell in deployment
 		if can_deploy:
-			_terrain.draw_colored_polygon(shape, Color("32675e", 0.52))
+			batch.draw_colored_polygon(shape, Color("32675e", 0.52))
 		shape.append(shape[0])
 		if can_deploy:
-			_terrain.draw_polyline(shape, Color(0.05, 0.08, 0.07, 0.55), 2.8, true)
-			_terrain.draw_polyline(shape, Color("c2ecd7"), 1.6, true)
+			batch.draw_polyline(shape, Color(0.05, 0.08, 0.07, 0.55), 2.8, true)
+			batch.draw_polyline(shape, Color("c2ecd7"), 1.6, true)
 		else:
 			var edge := Color("8b745c", 0.72) if _field_art != null else Color("b29c78", 0.48) if fortress else Color("b6b197", 0.48)
-			_terrain.draw_polyline(shape, edge, 1.1, true)
+			batch.draw_polyline(shape, edge, 1.1, true)
+	batch.flush()
 
 
 func _actor_cell(id: String) -> Vector2i:

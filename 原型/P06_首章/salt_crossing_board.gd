@@ -1,5 +1,7 @@
 extends RefCounted
 
+const StaticCanvasBatch = preload("res://static_canvas_batch.gd")
+
 # 2D hex-overlay and specification module for RG04 · 沉息湖区 · SALT_CROSSING (盐渡).
 # Exact 63-cell (7x9) terrain coordinates from authoritative 地图地形.json.
 # Designed to plug cleanly into hex_board.gd without modifying any hot files here.
@@ -50,6 +52,7 @@ static func draw_terrain(
 	scale: float,
 	sideways := false
 ) -> void:
+	var painter := StaticCanvasBatch.new(canvas)
 	# 1. SHALLOW_WATER: pale salt-lake ford with salt-crust outer rim & subtle wave ticks (keeps warnings crisp)
 	for cell in _cells_for(terrain_cells, "SHALLOW_WATER"):
 		if not coordinate_map.has(cell):
@@ -57,13 +60,13 @@ static func draw_terrain(
 		var pt: Vector2 = coordinate_map[cell]
 		var outer := hex_points(pt, scale * 0.98, sideways)
 		var inner := hex_points(pt, scale * 0.88, sideways)
-		canvas.draw_colored_polygon(outer, Color(SHALLOW_RIM, 0.56))
-		canvas.draw_colored_polygon(inner, Color(SHALLOW_FILL, 0.76))
-		canvas.draw_polyline(_closed(inner), Color(SHALLOW_RIPPLE, 0.72), 1.4, true)
+		painter.draw_colored_polygon(outer, Color(SHALLOW_RIM, 0.56))
+		painter.draw_colored_polygon(inner, Color(SHALLOW_FILL, 0.76))
+		painter.draw_polyline(_closed(inner), Color(SHALLOW_RIPPLE, 0.72), 1.4, true)
 		# Two gentle horizontal ripple ticks near bottom edge (center left clear for base rings & warnings)
-		canvas.draw_line(pt + Vector2(-scale * 0.30, scale * 0.18), pt + Vector2(-scale * 0.04, scale * 0.18),
+		painter.draw_line(pt + Vector2(-scale * 0.30, scale * 0.18), pt + Vector2(-scale * 0.04, scale * 0.18),
 			Color(SHALLOW_RIPPLE, 0.65), 1.4, true)
-		canvas.draw_line(pt + Vector2(scale * 0.06, scale * 0.28), pt + Vector2(scale * 0.28, scale * 0.28),
+		painter.draw_line(pt + Vector2(scale * 0.06, scale * 0.28), pt + Vector2(scale * 0.28, scale * 0.28),
 			Color(SHALLOW_RIPPLE, 0.58), 1.3, true)
 
 	# 2. HIGH_GROUND: pale salt-limestone stepped platform
@@ -73,13 +76,13 @@ static func draw_terrain(
 		var pt: Vector2 = coordinate_map[cell]
 		var base := hex_points(pt + Vector2(0, scale * 0.07), scale * 0.94, sideways)
 		var top := hex_points(pt + Vector2(0, -scale * 0.06), scale * 0.84, sideways)
-		canvas.draw_colored_polygon(base, Color(HIGH_GROUND_RIM, 0.75))
-		canvas.draw_colored_polygon(top, Color(HIGH_GROUND_FILL, 0.92))
-		canvas.draw_polyline(_closed(top), Color(HIGH_GROUND_RIM, 0.95), 2.0, true)
+		painter.draw_colored_polygon(base, Color(HIGH_GROUND_RIM, 0.75))
+		painter.draw_colored_polygon(top, Color(HIGH_GROUND_FILL, 0.92))
+		painter.draw_polyline(_closed(top), Color(HIGH_GROUND_RIM, 0.95), 2.0, true)
 		var c0 := pt + Vector2(-scale * 0.22, scale * 0.34)
 		var c1 := pt + Vector2(0.0, scale * 0.24)
 		var c2 := pt + Vector2(scale * 0.22, scale * 0.34)
-		canvas.draw_polyline(PackedVector2Array([c0, c1, c2]), Color(INK, 0.65), 1.8, true)
+		painter.draw_polyline(PackedVector2Array([c0, c1, c2]), Color(INK, 0.65), 1.8, true)
 
 	# 3. LOW_OBSTACLE: weathered salt-encrusted ferry bollard & low timber bumper
 	for cell in _cells_for(terrain_cells, "LOW_OBSTACLE"):
@@ -87,13 +90,14 @@ static func draw_terrain(
 			continue
 		var pt: Vector2 = coordinate_map[cell]
 		var foot := hex_points(pt, scale * 0.86, sideways)
-		canvas.draw_colored_polygon(foot, Color(LOW_COVER_FILL, 0.52))
+		painter.draw_colored_polygon(foot, Color(LOW_COVER_FILL, 0.52))
 		var wall := Rect2(pt + Vector2(-scale * 0.54, -scale * 0.20), Vector2(scale * 1.08, scale * 0.40))
 		var cap := Rect2(pt + Vector2(-scale * 0.58, -scale * 0.28), Vector2(scale * 1.16, scale * 0.14))
-		canvas.draw_rect(wall, LOW_COVER_FILL, true)
-		canvas.draw_rect(cap, LOW_COVER_TOP, true)
-		canvas.draw_rect(wall, INK, false, 2.0)
-		canvas.draw_rect(cap, INK, false, 1.8)
+		painter.draw_rect(wall, LOW_COVER_FILL, true)
+		painter.draw_rect(cap, LOW_COVER_TOP, true)
+		painter.draw_rect(wall, INK, false, 2.0)
+		painter.draw_rect(cap, INK, false, 1.8)
+	painter.flush()
 
 
 static func _cells_for(terrain_cells: Dictionary, key: String) -> Array:

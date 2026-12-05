@@ -1,5 +1,7 @@
 extends RefCounted
 
+const StaticCanvasBatch = preload("res://static_canvas_batch.gd")
+
 # 2D hex-overlay and specification module for RG03 · G · MIRROR_COURT (镜关战场).
 # Designed to plug cleanly into hex_board.gd without modifying any hot files here.
 
@@ -44,6 +46,7 @@ static func draw_terrain(
 	scale: float,
 	sideways := false
 ) -> void:
+	var painter := StaticCanvasBatch.new(canvas)
 	# 1. HIGH_GROUND: pale raised limestone platform with double stepped bevel
 	for cell in _cells_for(terrain_cells, "HIGH_GROUND"):
 		if not coordinate_map.has(cell):
@@ -51,14 +54,14 @@ static func draw_terrain(
 		var pt: Vector2 = coordinate_map[cell]
 		var base := hex_points(pt + Vector2(0, scale * 0.07), scale * 0.94, sideways)
 		var top := hex_points(pt + Vector2(0, -scale * 0.06), scale * 0.84, sideways)
-		canvas.draw_colored_polygon(base, Color(HIGH_GROUND_RIM, 0.72))
-		canvas.draw_colored_polygon(top, Color(HIGH_GROUND_FILL, 0.90))
-		canvas.draw_polyline(_closed(top), Color(HIGH_GROUND_RIM, 0.95), 2.0, true)
+		painter.draw_colored_polygon(base, Color(HIGH_GROUND_RIM, 0.72))
+		painter.draw_colored_polygon(top, Color(HIGH_GROUND_FILL, 0.90))
+		painter.draw_polyline(_closed(top), Color(HIGH_GROUND_RIM, 0.95), 2.0, true)
 		# Small elevation chevron at bottom rim (leaves cell center open for unit rings & warnings)
 		var c0 := pt + Vector2(-scale * 0.22, scale * 0.34)
 		var c1 := pt + Vector2(0.0, scale * 0.24)
 		var c2 := pt + Vector2(scale * 0.22, scale * 0.34)
-		canvas.draw_polyline(PackedVector2Array([c0, c1, c2]), Color(INK, 0.65), 1.8, true)
+		painter.draw_polyline(PackedVector2Array([c0, c1, c2]), Color(INK, 0.65), 1.8, true)
 
 	# 2. LOW_OBSTACLE: low carved stone parapet (distinct warm mid-stone + horizontal cap)
 	for cell in _cells_for(terrain_cells, "LOW_OBSTACLE"):
@@ -66,13 +69,13 @@ static func draw_terrain(
 			continue
 		var pt: Vector2 = coordinate_map[cell]
 		var foot := hex_points(pt, scale * 0.86, sideways)
-		canvas.draw_colored_polygon(foot, Color(LOW_COVER_FILL, 0.55))
+		painter.draw_colored_polygon(foot, Color(LOW_COVER_FILL, 0.55))
 		var wall := Rect2(pt + Vector2(-scale * 0.56, -scale * 0.22), Vector2(scale * 1.12, scale * 0.44))
 		var cap := Rect2(pt + Vector2(-scale * 0.60, -scale * 0.30), Vector2(scale * 1.20, scale * 0.16))
-		canvas.draw_rect(wall, LOW_COVER_FILL, true)
-		canvas.draw_rect(cap, LOW_COVER_TOP, true)
-		canvas.draw_rect(wall, INK, false, 2.0)
-		canvas.draw_rect(cap, INK, false, 1.8)
+		painter.draw_rect(wall, LOW_COVER_FILL, true)
+		painter.draw_rect(cap, LOW_COVER_TOP, true)
+		painter.draw_rect(wall, INK, false, 2.0)
+		painter.draw_rect(cap, INK, false, 1.8)
 
 	# 3. HIGH_OBSTACLE: tall fractured mirror stele (dark stone mass + bronze/mirror inlay + tall silhouette)
 	for cell in _cells_for(terrain_cells, "HIGH_OBSTACLE"):
@@ -80,7 +83,7 @@ static func draw_terrain(
 			continue
 		var pt: Vector2 = coordinate_map[cell]
 		var foot := hex_points(pt, scale * 0.90, sideways)
-		canvas.draw_colored_polygon(foot, Color(INK, 0.42))
+		painter.draw_colored_polygon(foot, Color(INK, 0.42))
 		var body := PackedVector2Array([
 			pt + Vector2(-scale * 0.46, scale * 0.26),
 			pt + Vector2(-scale * 0.40, -scale * 0.72),
@@ -88,13 +91,14 @@ static func draw_terrain(
 			pt + Vector2(scale * 0.44, -scale * 0.66),
 			pt + Vector2(scale * 0.48, scale * 0.26),
 		])
-		canvas.draw_colored_polygon(body, HIGH_COVER_FILL)
-		canvas.draw_polyline(_closed(body), INK, 2.4, true)
+		painter.draw_colored_polygon(body, HIGH_COVER_FILL)
+		painter.draw_polyline(_closed(body), INK, 2.4, true)
 		var inset := Rect2(pt + Vector2(-scale * 0.24, -scale * 0.56), Vector2(scale * 0.48, scale * 0.62))
-		canvas.draw_rect(inset, HIGH_COVER_MIRROR, true)
-		canvas.draw_rect(inset, HIGH_COVER_BRONZE, false, 2.4)
+		painter.draw_rect(inset, HIGH_COVER_MIRROR, true)
+		painter.draw_rect(inset, HIGH_COVER_BRONZE, false, 2.4)
 		# Crack line for instant silhouette distinction from low cover
-		canvas.draw_line(pt + Vector2(-scale * 0.08, -scale * 0.48), pt + Vector2(scale * 0.12, -scale * 0.10), Color(INK, 0.72), 1.6, true)
+		painter.draw_line(pt + Vector2(-scale * 0.08, -scale * 0.48), pt + Vector2(scale * 0.12, -scale * 0.10), Color(INK, 0.72), 1.6, true)
+	painter.flush()
 
 
 static func _cells_for(terrain_cells: Dictionary, key: String) -> Array:

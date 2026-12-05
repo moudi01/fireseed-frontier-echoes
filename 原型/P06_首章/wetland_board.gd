@@ -30,7 +30,7 @@ const LEGEND_EDGE := Color("776850")
 
 
 static func draw_water_and_bridges(
-	canvas: CanvasItem,
+	canvas,
 	coordinate_map: Dictionary,
 	terrain_cells: Dictionary,
 	boundary_fn: Callable,
@@ -118,7 +118,7 @@ static func draw_water_and_bridges(
 		_draw_key(canvas, terrain_cells, font, font_size, view_size, show_deployment, text_color)
 
 
-static func draw_wetland_obstacle(canvas: CanvasItem, at: Vector2, scale: float, high: bool, seed_idx: int) -> void:
+static func draw_wetland_obstacle(canvas, at: Vector2, scale: float, high: bool, seed_idx: int) -> void:
 	var rx := scale * (0.64 if high else 0.50)
 	var ry := scale * (0.32 if high else 0.22)
 	# Grounding wet-earth shadow
@@ -200,7 +200,7 @@ static func draw_wetland_obstacle(canvas: CanvasItem, at: Vector2, scale: float,
 		canvas.draw_polyline(closed, Color(INK, 0.76), 1.4, true)
 
 
-static func _draw_bridge_channel(canvas: CanvasItem, pt: Vector2, scale: float, sideways: bool, cell: Vector2i) -> void:
+static func _draw_bridge_channel(canvas, pt: Vector2, scale: float, sideways: bool, cell: Vector2i) -> void:
 	canvas.draw_colored_polygon(_organic_hex(pt, scale * 0.96, sideways, cell), Color(BRIDGE_CHANNEL, 0.72))
 	canvas.draw_colored_polygon(_organic_hex(pt + Vector2(0.0, scale * 0.04), scale * 0.72, sideways, cell),
 		Color(DEEP_SHELF, 0.42))
@@ -211,7 +211,7 @@ static func _draw_bridge_channel(canvas: CanvasItem, pt: Vector2, scale: float, 
 
 
 static func _draw_fixed_bridge(
-	canvas: CanvasItem,
+	canvas,
 	cell: Vector2i,
 	bridges: Dictionary,
 	coordinate_map: Dictionary,
@@ -290,7 +290,7 @@ static func _draw_fixed_bridge(
 		canvas.draw_circle(brace + across - drop * 0.46, 1.85, BRIDGE_HIGHLIGHT, true, -1, true)
 
 
-static func _draw_abutment(canvas: CanvasItem, edge_center: Vector2, outward: Vector2, across: Vector2, drop: Vector2) -> void:
+static func _draw_abutment(canvas, edge_center: Vector2, outward: Vector2, across: Vector2, drop: Vector2) -> void:
 	var ext := outward * drop.y * 1.35
 	var poly := PackedVector2Array([
 		edge_center - across * 1.06,
@@ -311,7 +311,7 @@ static func _draw_abutment(canvas: CanvasItem, edge_center: Vector2, outward: Ve
 	canvas.draw_polyline(closed, Color(INK, 0.75), 1.35, true)
 
 
-static func _draw_shallow_ripples(canvas: CanvasItem, pt: Vector2, scale: float, cell: Vector2i) -> void:
+static func _draw_shallow_ripples(canvas, pt: Vector2, scale: float, cell: Vector2i) -> void:
 	var shift := float(posmod(cell.x * 3 - cell.y * 2, 3) - 1) * 0.10 * scale
 	for i in range(2):
 		var dy := (-0.13 + float(i) * 0.25) * scale
@@ -321,7 +321,7 @@ static func _draw_shallow_ripples(canvas: CanvasItem, pt: Vector2, scale: float,
 		_draw_wave_arc(canvas, origin, w, scale * 0.042, Color(SHALLOW_RIPPLE, 0.68), 1.35)
 
 
-static func _draw_deep_pattern(canvas: CanvasItem, pt: Vector2, scale: float, sideways: bool, cell: Vector2i) -> void:
+static func _draw_deep_pattern(canvas, pt: Vector2, scale: float, sideways: bool, cell: Vector2i) -> void:
 	# Subtle diagonal depth strokes (high luminance-pattern cue for colorblind/grayscale separation)
 	var rx := scale * 0.46
 	var ry := scale * (0.28 if sideways else 0.42)
@@ -338,7 +338,7 @@ static func _draw_deep_pattern(canvas: CanvasItem, pt: Vector2, scale: float, si
 		_draw_wave_arc(canvas, origin, w, scale * 0.036, Color(DEEP_RIPPLE, 0.56), 1.25)
 
 
-static func _draw_bank_accents(canvas: CanvasItem, pt: Vector2, scale: float, sideways: bool, cell: Vector2i, all_wet: Dictionary) -> void:
+static func _draw_bank_accents(canvas, pt: Vector2, scale: float, sideways: bool, cell: Vector2i, all_wet: Dictionary) -> void:
 	# Place tiny reed tuft or pebble on up to 2 dry-facing corners of shallow water
 	var neighbors := [Vector2i(-1, 1), Vector2i(-1, 0), Vector2i(0, -1),
 		Vector2i(1, -1), Vector2i(1, 0), Vector2i(0, 1)]
@@ -361,13 +361,13 @@ static func _draw_bank_accents(canvas: CanvasItem, pt: Vector2, scale: float, si
 			break
 
 
-static func _draw_reed_tuft(canvas: CanvasItem, base: Vector2, h: float) -> void:
+static func _draw_reed_tuft(canvas, base: Vector2, h: float) -> void:
 	canvas.draw_line(base, base + Vector2(-h * 0.38, -h * 0.86), REED_DARK, 1.5, true)
 	canvas.draw_line(base, base + Vector2(h * 0.05, -h * 1.05), REED_COLOR, 1.4, true)
 	canvas.draw_line(base, base + Vector2(h * 0.42, -h * 0.78), REED_COLOR.darkened(0.12), 1.3, true)
 
 
-static func _draw_tactical_hex_ticks(canvas: CanvasItem, pt: Vector2, scale: float, sideways: bool, color: Color) -> void:
+static func _draw_tactical_hex_ticks(canvas, pt: Vector2, scale: float, sideways: bool, color: Color) -> void:
 	# Subtle short ticks at each hex corner so tactical grid boundaries stay clear without harsh cages.
 	var r := scale * 0.90
 	for i in range(6):
@@ -382,7 +382,7 @@ static func _draw_tactical_hex_ticks(canvas: CanvasItem, pt: Vector2, scale: flo
 		]), color, 1.0, true)
 
 
-static func _draw_wave_arc(canvas: CanvasItem, start: Vector2, width: float, amp: float, color: Color, line_w: float) -> void:
+static func _draw_wave_arc(canvas, start: Vector2, width: float, amp: float, color: Color, line_w: float) -> void:
 	var pts := PackedVector2Array()
 	for i in range(9):
 		var t := float(i) / 8.0
@@ -391,7 +391,7 @@ static func _draw_wave_arc(canvas: CanvasItem, start: Vector2, width: float, amp
 	canvas.draw_polyline(pts, color, line_w, true)
 
 
-static func _draw_ellipse(canvas: CanvasItem, center: Vector2, rx: float, ry: float, color: Color) -> void:
+static func _draw_ellipse(canvas, center: Vector2, rx: float, ry: float, color: Color) -> void:
 	var pts := PackedVector2Array()
 	for i in range(14):
 		var a := TAU * float(i) / 14.0
@@ -442,7 +442,7 @@ static func _inset_loop(loop: PackedVector2Array, amount: float) -> PackedVector
 
 
 static func _draw_key(
-	canvas: CanvasItem,
+	canvas,
 	terrain_cells: Dictionary,
 	font: Font,
 	font_size: int,
