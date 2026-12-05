@@ -1,0 +1,14 @@
+[gd_resource type="Resource" script_class="" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://p06_audio_catalog.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+scenes = {
+"menu": {"bgm": ["res://assets/audio/menu_bgm.ogg", "res://assets/audio/menu_bgm.wav"], "ambience": ["res://assets/audio/menu_ambience.ogg", "res://assets/audio/menu_ambience.wav"]},
+"prologue": {"bgm": ["res://assets/audio/prologue_bgm.ogg", "res://assets/audio/prologue_bgm.wav"], "ambience": ["res://assets/audio/prologue_ambience.ogg", "res://assets/audio/prologue_ambience.wav"]},
+"town": {"bgm": ["res://assets/audio/town_bgm.ogg", "res://assets/audio/town_bgm.wav"] , "ambience": ["res://assets/audio/town_ambience.ogg", "res://assets/audio/town_ambience.wav"]},
+"wild": {"bgm": ["res://assets/audio/wild_bgm.ogg", "res://assets/audio/wild_bgm.wav"], "ambience": ["res://assets/audio/wild_ambience.ogg", "res://assets/audio/wild_ambience.wav"]},
+"fortress": {"bgm": ["res://assets/audio/fortress_bgm.ogg", "res://assets/audio/fortress_bgm.wav"], "ambience": ["res://assets/audio/fortress_ambience.ogg", "res://assets/audio/fortress_ambience.wav"]},
+"ado": {"bgm": ["res://assets/audio/ado_bgm.ogg", "res://assets/audio/ado_bgm.wav"], "ambience": ["res://assets/audio/ado_ambience.ogg", "res://assets/audio/ado_ambience.wav"]}
+}

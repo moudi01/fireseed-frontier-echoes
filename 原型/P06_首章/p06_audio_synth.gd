@@ -22,10 +22,16 @@ const EFFECTS := {
 	"paper_focus": [0.12, 320.0, 180.0, 1.48, 0.97, 3.8, 0.28],
 	"settings_focus": [0.08, 255.0, 140.0, 2.60, 0.73, 5.2, 0.19],
 	"scene_ink": [0.19, 177.0, 91.0, 1.44, 0.98, 2.6, 0.17],
+	"magic": [0.19, 600.0, 210.0, 1.5, 0.24, 4.0, 0.30],
+	"shield": [0.24, 380.0, 560.0, 2.0, 0.06, 3.0, 0.28],
+	"cutin": [0.16, 185.0, 82.0, 1.5, 0.48, 4.8, 0.22],
 	"scene_flash": [0.10, 158.0, 62.0, 1.22, 0.32, 5.3, 0.24],
 }
 # Four three-second voicings, using pitches from each scene's own scale.
 const HARMONY := {
+	"menu": [[45, 52, 64], [41, 48, 60], [43, 50, 62], [45, 57, 64]],
+	"prologue": [[40, 47, 59], [38, 45, 57], [36, 43, 55], [40, 52, 59]],
+	"ado": [[33, 40, 48], [31, 38, 46], [29, 36, 44], [33, 39, 45]],
 	"town": [[48, 55, 64], [45, 52, 60], [53, 60, 69], [43, 55, 62]],
 	"wild": [[45, 52, 59], [43, 50, 57], [40, 52, 55], [45, 57, 64]],
 	"fortress": [[38, 45, 53], [36, 43, 51], [34, 41, 48], [38, 44, 50]],
@@ -67,8 +73,8 @@ static func _music_bytes(name: String) -> PackedByteArray:
 	var count := MUSIC_SECONDS * MUSIC_RATE
 	var bytes := PackedByteArray()
 	bytes.resize(count * 2)
-	var pulse := 2.0 if name == "fortress" else 1.0
-	var bed := {"town": [110.0, 165.0], "wild": [82.0, 123.0], "fortress": [55.0, 82.0]}
+	var pulse := 2.0 if name in ["fortress", "ado"] else 1.0
+	var bed := {"menu": [110.0, 165.0], "prologue": [82.0, 123.0], "ado": [44.0, 66.0], "town": [110.0, 165.0], "wild": [82.0, 123.0], "fortress": [55.0, 82.0]}
 	for bar in range(4):
 		var chord: Array = HARMONY[name][bar]
 		var notes: Array[float] = []
@@ -98,3 +104,32 @@ static func stream(bytes: PackedByteArray, rate: int, loop := false) -> AudioStr
 		wave.loop_mode = AudioStreamWAV.LOOP_FORWARD
 		wave.loop_end = bytes.size() >> 1
 	return wave
+
+
+static func soundscape_bytes() -> Dictionary:
+	var ambience := {}
+	for name: String in HARMONY:
+		ambience[name] = _ambience_bytes(name)
+	return {"bgm": music_bytes(), "ambience": ambience}
+
+
+static func _ambience_bytes(name: String) -> PackedByteArray:
+	var count := MUSIC_SECONDS * MUSIC_RATE
+	var bytes := PackedByteArray()
+	bytes.resize(count * 2)
+	var seed := 137 + HARMONY.keys().find(name) * 431
+	var air := 0.0
+	for i in count:
+		var time := float(i) / MUSIC_RATE
+		seed = (1664525 * seed + 1013904223) & 0xffffffff
+		var noise := float(seed >> 16) / 32768.0 - 1.0
+		air = lerpf(air, noise, 0.07 if name in ["fortress", "ado"] else 0.20)
+		var wind := air * (0.045 + 0.025 * sin(TAU * time / MUSIC_SECONDS))
+		if name == "town":
+			wind += noise * maxf(0.0, sin(TAU * time * 3.0) - 0.96) * 0.30
+		elif name == "wild":
+			wind += 0.008 * sin(TAU * 1700.0 * time) * pow(maxf(0.0, sin(TAU * time / 3.0)), 18.0)
+		# Exact zero endpoints with a short join envelope, including filtered noise.
+		var edge := minf(minf(time, float(count - 1 - i) / MUSIC_RATE) / 0.05, 1.0)
+		bytes.encode_s16(i * 2, roundi(wind * edge * edge * (3.0 - 2.0 * edge) * 32767.0))
+	return bytes

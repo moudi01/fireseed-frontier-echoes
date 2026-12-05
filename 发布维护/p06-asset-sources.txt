@@ -4,7 +4,7 @@
 历史 Meshy 生成时段的套餐与输出许可（M-1）仍待补证。OpenAI 三张历史原图和生成记录已核对，当时适用协议的关联仍待补证（O-1）。工程文件的散列用于识别版本。
 公开项目记录：https://github.com/moudi01/fireseed-frontier-echoes/issues/10
 
-运行时生成声音　p06_audio.gd 与 p06_audio_synth.gd 合成战斗音效和乐句；另列的五份 WAV 为预制声音。来源记录见项目 #3 的 7154989105。
+运行时生成声音　p06_audio_synth.gd 原创确定性合成菜单、序章、暮汀、RG01、RG02、阿铎六场景的 BGM/环境双轨占位与战斗/UI 短音；p06_audio_tracks.tres 登记可替换正式 OGG/WAV 槽及分轨增益，支持包内 assets/audio/ 或 EXE 同级 audio/ 覆盖。正式曲目及 LUFS/循环听审仍待交付；本工程不将合成占位认作 1.0 正式成品。另列的五份 WAV 原件未修改。基础来源记录见项目 #3 的 7154989105，样片工程进度见 #15/#3 音频交接。
 字体　界面按名称查询系统已安装的 Microsoft YaHei UI、Noto Sans CJK SC、PingFang SC、Noto Serif CJK SC、Source Han Serif SC、SimSun、KaiTi。游戏素材中无独立字体文件；引擎自带组件见随包版权表。
 运行时　Godot 引擎与内置组件正文在 licenses/godot-4.7.2/；独立 Python 运行时许可在 sidecar/runtime/LICENSE.txt。
 

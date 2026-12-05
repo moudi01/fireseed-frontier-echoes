@@ -6,6 +6,9 @@ run/main_scene="res://main.tscn"
 run/flush_stdout_on_print=true
 config/features=PackedStringArray("4.7", "GL Compatibility")
 
+[autoload]
+P06Soundscape="*res://p06_audio.gd"
+
 [display]
 window/size/viewport_width=1440
 window/size/viewport_height=900

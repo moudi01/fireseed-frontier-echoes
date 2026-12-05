@@ -779,8 +779,10 @@ func _build() -> void:
 		voice.stream = ADO_CUES[key]
 		add_child(voice)
 		ado_sounds[key] = voice
-	_soundscape = Soundscape.new()
-	add_child(_soundscape)
+	_soundscape = get_node("/root/P06Soundscape")
+	_soundscape.register_priority(audio)
+	for voice in ado_sounds.values():
+		_soundscape.register_priority(voice)
 	_apply_volume()
 
 
@@ -1171,10 +1173,10 @@ func _flush_receipt_sounds() -> void:
 		return
 	if _effects_enabled():
 		for key in _receipt_sounds:
-			if key == "warning":
+			if key == "warning" and _soundscape.allow_priority(key, audio):
 				audio.play()
 				sound_count += 1
-			else:
+			elif ado_sounds.has(key) and _soundscape.allow_priority(key, ado_sounds[key]):
 				ado_sounds[key].play()
 				ado_sound_counts[key] = int(ado_sound_counts.get(key, 0)) + 1
 	_receipt_sounds.clear()
@@ -1379,6 +1381,8 @@ func _build_player_menu() -> void:
 
 
 func _render_player_menu() -> void:
+	_configure_soundscape(_window_allows_playback())
+	_soundscape.scene("menu")
 	theme.default_font_size = 24 if settings["大字"] else 16
 	_set_panel_text_size(settings["大字"])
 	_menu_presentation.show_page(_selecting_slot, settings["大字"], settings["低动态"])
@@ -1440,7 +1444,7 @@ func _show_player_menu_after_session() -> void:
 	board.reset_battle_presentation()
 	_battle_menu_open = false
 	_present_battle_menu()
-	_soundscape.scene("")
+	_soundscape.scene("menu")
 	_archive_page.dismiss()
 	if get_tree().process_frame.is_connected(_sync_window_minimize):
 		get_tree().process_frame.disconnect(_sync_window_minimize)
@@ -1539,6 +1543,10 @@ func _switch_player_scene(mode: String, name := "") -> void:
 		_returning_to_menu = false
 		notice.text = "无法切换游戏页面。"
 		return
+	# The audio autoload keeps live looping voices across scene reloads.
+	_soundscape.observe_battle(null, false, false)
+	if mode == "new":
+		_soundscape.scene("prologue")
 	get_tree().set_meta(ENTRY_META, {"mode": mode, "name": name})
 	var result := get_tree().reload_current_scene()
 	if result != OK:
@@ -3870,6 +3878,8 @@ func _hide_opening() -> void:
 
 
 func _start_opening_intro() -> void:
+	_configure_soundscape(_window_allows_playback())
+	_soundscape.scene("prologue")
 	_opening_intro_active = true
 	_opening_intro_finished = false
 	_show_opening_layer()
@@ -7199,9 +7209,6 @@ func _suspend_window_input() -> void:
 	_reset_explore_input()
 	board.cancel_deployment_drag()
 	_configure_soundscape(false)
-	audio.stop()
-	for voice in ado_sounds.values():
-		voice.stop()
 
 
 func _audio_receipts_visible() -> bool:
@@ -7210,11 +7217,17 @@ func _audio_receipts_visible() -> bool:
 
 
 func _audio_scene() -> String:
-	if not opened or captions_open or client.blocked:
+	if _main_menu:
+		return "menu"
+	if client.blocked:
 		return ""
+	if not opened or captions_open or _opening_intro_active:
+		return "prologue"
 	var phase: String = view.get("phase", "")
 	if phase in ["TOWN", "RETURNED", "FAILED"]:
 		return "town"
+	if phase == "BATTLE" and view.get("battle_view", {}).get("encounter") == "BATTLE-MG01":
+		return "ado"
 	if phase in ["EXPLORE", "BATTLE", "MISSING_SEARCH", "FINAL_CHOICE", "FINAL_REGROUP"]:
 		return "fortress" if view.get("region") == "RG02" and str(view.get("site")) != "RESCUE" else "wild"
 	return ""
@@ -7229,7 +7242,8 @@ func _resume_visible_presentation() -> void:
 	_soundscape.scene(_audio_scene())
 	_flush_receipt_sounds()
 	if not client.busy and _audio_receipts_visible():
-		_soundscape.flush_combat()
+		_soundscape.flush_combat(board.stage.battle_vfx_contacts)
+		_soundscape.cutin(board.cutin.current())
 	_schedule_battle()
 
 
@@ -8965,13 +8979,10 @@ func _commit_settings_volume() -> void:
 
 
 func _apply_volume() -> void:
-	audio.volume_db = WARNING_LEVEL_DB + linear_to_db(maxf(float(volume) / 100.0, 0.0001))
+	# Master gain is applied once by the soundscape buses, including priority WAVs.
+	audio.volume_db = WARNING_LEVEL_DB
 	for voice in ado_sounds.values():
-		voice.volume_db = audio.volume_db + 2.0
-		if volume == 0 or settings["静音"] or not settings["音效"]:
-			voice.stop()
-	if volume == 0 or settings["静音"] or not settings["音效"]:
-		audio.stop()
+		voice.volume_db = WARNING_LEVEL_DB + 2.0
 	_configure_soundscape(_window_allows_playback())
 
 
@@ -9203,4 +9214,5 @@ func _quit() -> void:
 	if _returning_to_menu:
 		_show_player_menu_after_session.call_deferred()
 	else:
+		await _soundscape.shutdown()
 		get_tree().quit()
