@@ -1,0 +1,50 @@
+{
+  "boundary_source": "文档/P06_首章与阿铎实施范围_20261120.md §章节边界",
+  "spoiler_source": "文档/执灯人_完整设计提案_v4/01_世界叙事与主线.md §2 世界真值表 W01–W17",
+  "spoiler_scopes": ["menu", "prologue", "town", "rg01", "shared_ui"],
+  "spoiler_policy": "首章可见的共享界面含手册和档案。阿铎专属记录属于 ST-201。允许独返、失联、旧名册及铜哨等已发生事实，只匹配直接揭底的措辞。词表不能判断全部语义剧透。",
+  "spoilers": {
+    "W01": ["培养舱", "地下舱群", "意识接入虚拟世界"],
+    "W02": ["主控AI", "主控 AI", "人格训练材料", "训练下一代AI", "人格作为训练"],
+    "W03": ["旧世系统维护意志", "管理员终局底牌", "本轮初生候选"],
+    "W04": ["魔王分身", "魔王的分身", "创造分身", "复刻", "复制体", "克隆体"],
+    "W05": ["旧指挥官载体", "继承残留数据"],
+    "W06": ["人格重塑体", "上轮四名队友"],
+    "W07": ["洗白人格", "人格洗白", "注入新人格"],
+    "W08": ["觉醒数据节点"],
+    "W09": ["全局格式化", "管理员降临"],
+    "W10": ["断网程序", "完美B路线"],
+    "W11": ["收割权限", "实验网络"],
+    "W12": ["物理大脑托管", "人格接续到"],
+    "W13": ["原舱位映射", "高价值人格样本"],
+    "W14": ["虚拟域管理权", "人类根授权", "现实舱控权"],
+    "W15": ["直接维护窗口", "隔离管理员的实时读写"],
+    "W16": ["管理员的迭代者", "同源权限竞争"],
+    "W17": ["独立候选人格", "竞争权柄", "人格归并"]
+  },
+  "internal_code": "(?<![A-Za-z0-9_])(?:H(?:0[1-9]|1[0-2])|EN(?:0[1-9]|1[0-8])|EL0[1-6]|MG0[1-4]|RG0[1-8]|ST-[0-9]{3}|CO(?:0[1-9]|1[0-2])|(?:SB|PET)-(?:[A-Z0-9]+(?:-[A-Z0-9]+)*)?|M0[1-8]|药[0-9]{4})(?![A-Za-z0-9_])",
+  "limits": {
+    "hud": [28, "首章 HUD 短稿预算，目标和战斗反馈按单行估计"],
+    "button": [12, "工具栏与对话选项需为焦点边框留宽"],
+    "cutin": [16, "短时战斗特写的一行台词"],
+    "dialog_prompt": [72, "确认弹窗需为选项留高"],
+    "dialogue": [96, "单次推进的一屏对白"],
+    "tooltip": [64, "悬停或焦点说明的有限宽度"],
+    "archive": [240, "档案阅读区单段预算"],
+    "help": [480, "滚动阅读器单节预算"],
+    "other": [100, "无专属预算时的人工复核阈值"]
+  },
+  "catalog_fields": {
+    "多区域远征配置": {"regions": ["name"], "profiles": ["name"]},
+    "八区联合布点": {"regions": ["name"]},
+    "首次远征流程": {"dialogues": ["text"]},
+    "敌人与遭遇": {"enemies": ["name"], "elites": ["name"], "bosses": ["name", "question", "evidence_reply", "player_reply", "general_reply"]},
+    "地图地形": {"terrain_types": ["name"], "boards": ["name"], "regions": ["name"], "route_templates": ["name"]},
+    "战利品": {"equipment_families": ["base_name"], "equipment_templates": ["name"], "consumables": ["name"], "materials": ["name"], "quest_items": ["name"]},
+    "构筑与学习": {"plans": ["name"]},
+    "规则样例": {"generals": ["human_name", "title", "obsession_object_name"], "regions": ["name"]},
+    "远征事件池": {"events": ["name", "scene", "label", "result_text", "mechanical_summary"]},
+    "普通事件扩展": {"events": ["name", "scene", "label", "result_text", "mechanical_summary"]},
+    "近期事件联动": {"rules": ["scene", "label", "result_text"]}
+  }
+}
