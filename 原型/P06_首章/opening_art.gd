@@ -3,6 +3,8 @@ extends Control
 signal cut_pose(pose: Dictionary, finished: bool)
 
 const SceneTransition := preload("res://scene_transition.gd")
+const Catalog := preload("res://cutscene_catalog.gd")
+const Plates := preload("res://cutscene_plates.gd")
 const NORTH_GATE := "res://assets/town/north_gate_dusk.webp"
 const REGISTRY := "res://assets/town/north_gate_registry.webp"
 const PLATE_SIZE := Vector2(1536, 1024)
@@ -13,9 +15,8 @@ const MAYOR_SHOT := Rect2(686, 190, 795, 530)
 
 var _cue := ""
 var _plate: Texture2D
-var _gate: Texture2D
-var _registry: Texture2D
-var _loading_registry := false
+var _plates: Plates
+var _paths := {}
 var _transition: SceneTransition
 var _cut_kind := SceneTransition.Kind.EMBER
 var _cut_elapsed := 0.0
@@ -39,22 +40,30 @@ func present(cue: String) -> void:
 	if cue.is_empty():
 		finish_cut()
 		_plate = null
-		_gate = null
-		_registry = null
-	elif cue == "TD032":
-		if _loading_registry:
-			_finish_registry()
-		if _registry == null:
-			_registry = load(REGISTRY) as Texture2D
-		_plate = _registry
+		if _plates != null:
+			_plates.retire()
+			_plates = null
+		_paths.clear()
 	else:
-		if _gate == null:
-			_gate = load(NORTH_GATE) as Texture2D
-		_plate = _gate
-		if _registry == null and not _loading_registry:
-			_loading_registry = ResourceLoader.load_threaded_request(REGISTRY, "Texture2D") == OK
+		if _plates == null:
+			_plates = Plates.new()
+			add_child(_plates)
+			_plates.textures_changed.connect(_refresh_plate)
+			for entry: Dictionary in Catalog.TABLE.data:
+				if entry.id == "north-gate":
+					for beat: Dictionary in entry.beats:
+						var key := str(beat.source).get_slice(":", 1)
+						_paths[key] = _plates.candidates(entry.id, beat.plate, beat.fallback)
+						_plates.request(_paths[key])
+		_refresh_plate()
 	queue_redraw()
 	_update_processing()
+
+
+func _refresh_plate() -> void:
+	if _plates != null:
+		_plate = _plates.first(_paths.get(_cue, PackedStringArray()))
+		queue_redraw()
 
 
 func set_motion(reduced: bool, suspended: bool) -> void:
@@ -103,8 +112,6 @@ func finish_cut(skipped := true) -> void:
 
 
 func _process(delta: float) -> void:
-	if _loading_registry and ResourceLoader.load_threaded_get_status(REGISTRY) != ResourceLoader.THREAD_LOAD_IN_PROGRESS:
-		_finish_registry()
 	if is_cutting():
 		_cut_elapsed += delta
 		if _cut_elapsed >= _cut_duration:
@@ -118,21 +125,8 @@ func _process(delta: float) -> void:
 
 
 func _update_processing() -> void:
-	set_process(_loading_registry or is_cutting()
+	set_process(is_cutting()
 		or (not _cue.is_empty() and not _reduced_motion and not _motion_suspended))
-
-
-func _finish_registry() -> void:
-	var completed := ResourceLoader.load_threaded_get(REGISTRY) as Texture2D
-	_loading_registry = false
-	if not _cue.is_empty():
-		_registry = completed
-	_update_processing()
-
-
-func _exit_tree() -> void:
-	if _loading_registry:
-		_finish_registry()
 
 
 func _draw() -> void:
@@ -152,7 +146,9 @@ func _idle_zoom() -> float:
 
 
 func _shot() -> Rect2:
+	var ratio := _plate.get_size() / PLATE_SIZE if _plate != null else Vector2.ONE
+	var rect := FULL_SHOT
 	match _cue:
-		"TD002": return ARRIVAL_SHOT
-		"TD003": return MAYOR_SHOT
-	return FULL_SHOT
+		"TD002": rect = ARRIVAL_SHOT
+		"TD003": rect = MAYOR_SHOT
+	return Rect2(rect.position * ratio, rect.size * ratio)

@@ -21,6 +21,8 @@ const FIRST_EXPEDITION_REFERENCE := """出发
 const Board = preload("res://hex_board.gd")
 const ArchivePage = preload("res://archive_page.gd")
 const MemoryPauseCard = preload("res://memory_pause_card.gd")
+const Cutscenes := preload("res://cutscene_catalog.gd")
+const CutscenePlayer := preload("res://cutscene_player.gd")
 const OpeningArt = preload("res://opening_art.gd")
 const OpeningDialogue := preload("res://opening_dialogue.gd")
 const SceneTransition := preload("res://scene_transition.gd")
@@ -197,6 +199,9 @@ var dialogue_next: Button
 var dialogue_skip: Button
 var audio: AudioStreamPlayer
 var case_name := "rg01"
+var _cutscene: CutscenePlayer
+var _pending_cutscenes: Array[String] = []
+var _cutscene_return_key := ""
 var data_dir: String
 var bundle: String
 var model: Dictionary = {}
@@ -873,6 +878,7 @@ func _refresh(row: Dictionary) -> void:
 	var previous: Variant = view.get("settlement")
 	var previous_battle: Variant = view.get("battle_view")
 	var previous_chapter: Dictionary = view.get("chapter", {})
+	var previous_view: Dictionary = view
 	var prior_recall: Dictionary = view.get("town_memory", {})
 	var returned_report := _pending_hunt_report(view, true)
 	var ado_report_was_delivered: bool = view.get("hunt", {}).get("reported", false)
@@ -1073,6 +1079,11 @@ func _refresh(row: Dictionary) -> void:
 	if fresh_commit and playback_open and not _input_receipt_cue.is_empty():
 		_soundscape.ui(_input_receipt_cue)
 	_input_receipt_cue = ""
+	if fresh_commit and phase == "TOWN":
+		for entry: Dictionary in Cutscenes.TABLE.data:
+			if entry.replay_key != "opening" and Cutscenes.unlocked(entry.replay_key, view, opened) \
+					and not Cutscenes.unlocked(entry.replay_key, previous_view, opened):
+				_pending_cutscenes.append(entry.id)
 	initial_snapshot = false
 
 
@@ -1577,6 +1588,15 @@ func _refresh_action_scroll_bounds() -> void:
 
 
 func _render() -> void:
+	if not _pending_cutscenes.is_empty() and not _cutscene_active() and not client.busy and not settings_open:
+		_play_cutscene(_pending_cutscenes.pop_front())
+	if _cutscene_active():
+		_cutscene.configure(settings, settings_open)
+		if settings_open:
+			_present_settings(false)
+		else:
+			command_buttons = _cutscene.buttons
+		return
 	board.skill_cutins = settings["技能特写演出"]
 	board.cutin.large_text = settings["大字"]
 	if _explore_contact_wait and not client.blocked:
@@ -1879,6 +1899,8 @@ func _focus_loaded_town_guide() -> void:
 
 
 func _grab_visible_focus(control: Variant) -> void:
+	if _cutscene_active():
+		return
 	if not settings_open and is_instance_valid(control) and control is Button and control.is_visible_in_tree() \
 			and not control.disabled and control.get_focus_mode_with_override() != Control.FOCUS_NONE:
 		control.grab_focus()
@@ -4586,6 +4608,9 @@ func _town_journal() -> void:
 	_hide_town_tabs()
 	_town_prep_header.show()
 	_town_card_title("远征日志", _town_prep_header)
+	for entry: Dictionary in Cutscenes.TABLE.data:
+		if Cutscenes.unlocked(entry.replay_key, view, opened):
+			_button("回看 · " + entry.title, "cutscene-" + entry.id, _play_cutscene.bind(entry.id))
 	var trip: Dictionary = view.get("last_trip", {})
 	if trip.is_empty():
 		_label(actions, "暂无远征记录", MUTED, 17)
@@ -7233,6 +7258,8 @@ func _audio_receipts_visible() -> bool:
 
 
 func _audio_scene() -> String:
+	if _cutscene_active():
+		return _cutscene.audio_scene
 	if _main_menu:
 		return "menu"
 	if client.blocked:
@@ -8866,6 +8893,32 @@ func _open_town(ask_about_old_company: bool = false) -> void:
 	_render()
 
 
+func _cutscene_active() -> bool:
+	return _cutscene != null and _cutscene.visible
+
+
+func _play_cutscene(id: String) -> void:
+	var entry := Cutscenes.sequence(id, view)
+	if entry.is_empty() or not Cutscenes.unlocked(entry.replay_key, view, opened):
+		return
+	if _cutscene == null:
+		var layer := CanvasLayer.new()
+		layer.layer = 8
+		add_child(layer)
+		_cutscene = CutscenePlayer.new()
+		layer.add_child(_cutscene)
+		_cutscene.settings_requested.connect(_show_settings)
+		_cutscene.finished.connect(_finish_cutscene)
+	_cutscene_return_key = focus_key
+	_cutscene.play(entry, _soundscape, _audio_scene(), settings)
+	command_buttons = _cutscene.buttons
+
+
+func _finish_cutscene() -> void:
+	focus_key = _cutscene_return_key
+	_render()
+
+
 func _replay_opening() -> void:
 	caption_index = 0
 	_opening_history_open = false
@@ -9035,6 +9088,10 @@ func _load_settings() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _cutscene_active():
+		if not settings_open and event is InputEventKey and _cutscene.handle_key(event):
+			get_viewport().set_input_as_handled()
+		return
 	if _battle_menu_open and not settings_open:
 		return
 	if _explore_event_active():
@@ -9123,6 +9180,9 @@ func _handle_opening_key(event: InputEventKey) -> bool:
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
+	if _cutscene_active() and not settings_open:
+		get_viewport().set_input_as_handled()
+		return
 	if not event.is_action_pressed("ui_cancel"):
 		return
 	if settings_open:
@@ -9192,6 +9252,9 @@ func _notification(what: int) -> void:
 
 
 func _return_to_menu() -> void:
+	_pending_cutscenes.clear()
+	if _cutscene_active():
+		_cutscene.finish()
 	_returning_to_menu = true
 	_quit()
 

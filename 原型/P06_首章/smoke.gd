@@ -2,6 +2,7 @@ extends Node
 
 const Measurement = preload("res://measure.gd")
 const UI_CHECKS := {
+	"vs-cutscene": "res://smoke_vs_cutscene.gd",
 	"vs-field-menu": "res://smoke_vs_ui.gd",
 	"vs-town-copy": "res://smoke_vs_ui.gd",
 	"vs-battle-labels": "res://smoke_vs_ui.gd",
@@ -112,6 +113,8 @@ func _wait_ready() -> bool:
 	if app.client.busy or app.client.blocked or _field_transition_pending():
 		failure = "Runtime unavailable: " + app.notice.text
 		return false
+	if mode != "vs-cutscene" and app._cutscene_active():
+		app._cutscene.buttons.skip.pressed.emit()
 	return true
 
 

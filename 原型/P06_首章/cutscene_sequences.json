@@ -1,0 +1,134 @@
+[
+  {
+    "id": "north-gate",
+    "title": "暮汀北门独返",
+    "chapter_label": "序章",
+    "location_label": "暮汀北门",
+    "audio_scene": "prologue",
+    "replay_key": "opening",
+    "beats": [
+      {
+        "plate": "TD001.webp",
+        "fallback": "res://assets/town/north_gate_dusk.webp",
+        "source": "opening:TD001",
+        "shot_from": [0, 0, 1, 1],
+        "shot_to": [0.12, 0.1, 0.78, 0.78],
+        "pan_duration": 4,
+        "transition": "EMBER",
+        "speaker": "旁白",
+        "portrait_slot": "",
+        "wait_for_input": true
+      },
+      {
+        "plate": "TD002.webp",
+        "fallback": "res://assets/town/north_gate_dusk.webp",
+        "source": "opening:TD002",
+        "shot_from": [0.16, 0.22, 0.68, 0.68],
+        "shot_to": [0.12, 0.1, 0.78, 0.78],
+        "pan_duration": 4,
+        "transition": "INK",
+        "speaker": "旁白",
+        "portrait_slot": "",
+        "wait_for_input": true
+      },
+      {
+        "plate": "TD003.webp",
+        "fallback": "res://assets/town/north_gate_dusk.webp",
+        "source": "opening:TD003",
+        "shot_from": [0.44, 0.18, 0.52, 0.52],
+        "shot_to": [0.46, 0.19, 0.49, 0.49],
+        "pan_duration": 4,
+        "transition": "EMBER",
+        "speaker": "旁白",
+        "portrait_slot": "",
+        "wait_for_input": true
+      },
+      {
+        "plate": "TD032.webp",
+        "fallback": "res://assets/town/north_gate_registry.webp",
+        "source": "opening:TD032",
+        "shot_from": [0, 0, 1, 1],
+        "shot_to": [0.12, 0.1, 0.78, 0.78],
+        "pan_duration": 4,
+        "transition": "EMBER",
+        "speaker": "旁白",
+        "portrait_slot": "",
+        "wait_for_input": true
+      }
+    ]
+  },
+  {
+    "id": "chapter-archive",
+    "title": "首章交档",
+    "chapter_label": "首章",
+    "location_label": "暮汀 · 旧档案",
+    "audio_scene": "town",
+    "replay_key": "chapter.archived",
+    "beats": [
+      {
+        "plate": "overlook.webp",
+        "fallback": "res://assets/gray_oak/overlook_cleared.png",
+        "source": "chapter:ST-102",
+        "shot_from": [0, 0, 1, 1],
+        "shot_to": [0.12, 0.1, 0.78, 0.78],
+        "pan_duration": 4,
+        "transition": "EMBER",
+        "speaker": "远眺记录",
+        "portrait_slot": "",
+        "wait_for_input": true
+      },
+      {
+        "plate": "registry.webp",
+        "fallback": "res://assets/town/north_gate_registry.webp",
+        "source": "chapter:ST-104",
+        "shot_from": [0, 0, 1, 1],
+        "shot_to": [0.12, 0.1, 0.78, 0.78],
+        "pan_duration": 4,
+        "transition": "INK",
+        "speaker": "交档记录",
+        "portrait_slot": "",
+        "wait_for_input": true,
+        "sfx_cue": "scene_ink",
+        "cue_label": "卷宗翻页",
+        "fade_duration": 0.75
+      }
+    ]
+  },
+  {
+    "id": "ado-report",
+    "title": "断誓堡垒行军追记",
+    "chapter_label": "阿铎",
+    "location_label": "断誓堡垒",
+    "audio_scene": "fortress",
+    "replay_key": "hunt.reported",
+    "beats": [
+      {
+        "plate": "march.webp",
+        "fallback": "res://assets/fortress/route_ink_map.png",
+        "source": "ado:ST201.HUNT_DEPART",
+        "shot_from": [0, 0, 1, 1],
+        "shot_to": [0.12, 0.1, 0.78, 0.78],
+        "pan_duration": 4,
+        "transition": "INK",
+        "speaker": "旁白",
+        "portrait_slot": "",
+        "wait_for_input": true
+      },
+      {
+        "plate": "gate.webp",
+        "fallback": "res://assets/fortress/keep_ink_court.png",
+        "source": "ado:ST201.PRE_BATTLE_SENSE",
+        "shot_from": [0, 0, 1, 1],
+        "shot_to": [0.12, 0.1, 0.78, 0.78],
+        "pan_duration": 4,
+        "transition": "FLASH",
+        "speaker": "旁白",
+        "portrait_slot": "",
+        "wait_for_input": true,
+        "sfx_cue": "scene_flash",
+        "cue_label": "重盾落地",
+        "audio_scene": "ado"
+      }
+    ]
+  }
+]

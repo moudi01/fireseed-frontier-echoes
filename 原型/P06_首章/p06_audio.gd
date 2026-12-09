@@ -220,11 +220,17 @@ func _process(delta: float) -> void:
 	_scheduled = waiting
 
 
-func ui(cue: String) -> void:
-	_play(cue, _ui_voices)
+func ui(cue: String, owner_id := 0) -> void:
+	_play(cue, _ui_voices, owner_id)
 
 
-func _play(cue: String, voices: Array[AudioStreamPlayer]) -> bool:
+func stop_ui(owner_id: int) -> void:
+	for voice in _ui_voices:
+		if voice.get_meta(&"cue_owner", 0) == owner_id:
+			voice.stop()
+
+
+func _play(cue: String, voices: Array[AudioStreamPlayer], owner_id := 0) -> bool:
 	if not _can_effect() or not _effects.has(cue):
 		return false
 	var frame := Engine.get_process_frames()
@@ -239,6 +245,8 @@ func _play(cue: String, voices: Array[AudioStreamPlayer]) -> bool:
 		return false
 	for voice in voices:
 		if not voice.playing:
+			if is_ui:
+				voice.set_meta(&"cue_owner", owner_id)
 			voice.stream = _effects[cue]
 			voice.play()
 			_last_cue[cue] = now
